@@ -1,0 +1,152 @@
+/// Surface scattering: anisotropic GGX with visible-normal sampling under an optional clear
+/// coat, a diffuse base with sheen, and a two-lobe fibre model for hair.
+namespace elevator
+
+@derive(Copy)
+pub struct Surf {
+    n: simd<f32, 4>
+    tan: simd<f32, 4>
+    base: simd<f32, 4>
+    emit: simd<f32, 4>
+    rough: f32
+    metal: f32
+    /// Stretch of the highlight along `tan`, 0 to 1.
+    aniso: f32
+    coat: f32
+    coat_rough: f32
+    sheen: f32
+    /// Mean free path of light under the surface, in metres; 0 switches it off.
+    sss: f32
+    /// Fraction of light that passes straight through (thin glass).
+    clear: f32
+    hair: bool
+}
+pub fn surf(n: simd<f32, 4>, base: simd<f32, 4>, rough: f32) -> Surf {
+    Surf { n, tan: v3(0.0, 1.0, 0.0), base, emit: sp(0.0), rough, metal: 0.0, aniso: 0.0, coat: 0.0, coat_rough: 0.05, sheen: 0.0, sss: 0.0, clear: 0.0, hair: false }
+}
+
+/// Precomputed lobes at one shading point.
+@derive(Copy)
+pub struct Lobes { f: Xf, wo: simd<f32, 4>, base: simd<f32, 4>, f0: simd<f32, 4>, ax: f32, ay: f32, ac: f32, coat: f32, sheen: f32, pd: f32, ps: f32, pc: f32, hair: bool, rough: f32 }
+
+@inline(always) priv fn schlick(c: f32) -> f32 {
+    let m = sat(1.0 - c)
+    let m2 = m * m
+    m2 * m2 * m
+}
+@inline(always) priv fn to_local(f: Xf, w: simd<f32, 4>) -> simd<f32, 4> { v3(dot(f.x, w), dot(f.y, w), dot(f.z, w)) }
+
+/// `wo` points away from the surface, in world space.
+pub fn lobes(s: Surf, wo: simd<f32, 4>) -> Lobes {
+    let f = if s.aniso > 0.0 || s.hair {
+        let x = norm(s.tan - s.n * sp(dot(s.tan, s.n)))
+        Xf { x, y: cross(s.n, x), z: s.n, t: sp(0.0) }
+    } else { frame(s.n) }
+    let a = fmax(s.rough * s.rough, 0.0012)
+    let k = (1.0 - 0.9 * s.aniso).sqrt()
+    let f0 = if s.hair { s.base } else { mix3(g3(0.04), s.base, s.metal) }
+    let cd = s.base * sp(1.0 - s.metal)
+    let c = schlick(fabs(dot(s.n, wo)))
+    let pc = s.coat * (0.04 + 0.96 * c)
+    let ps = lum(f0) + (1.0 - lum(f0)) * c * (1.0 - s.rough)
+    let pd = lum(cd) + s.sheen * 0.3
+    let sum = pc + ps + pd + 1.0e-6
+    Lobes {
+        f, wo: to_local(f, wo), base: cd, f0, ax: fmin(a / k, 1.0), ay: fmax(a * k, 0.0012), ac: fmax(s.coat_rough * s.coat_rough, 0.0012),
+        coat: s.coat, sheen: s.sheen, pd: pd / sum, ps: ps / sum, pc: pc / sum, hair: s.hair, rough: s.rough,
+    }
+}
+
+@inline(always) priv fn ggx_d(h: simd<f32, 4>, ax: f32, ay: f32) -> f32 {
+    let x = vx(h) / ax
+    let y = vy(h) / ay
+    let q = x * x + y * y + vz(h) * vz(h)
+    1.0 / (PI * ax * ay * q * q)
+}
+@inline(always) priv fn ggx_l(w: simd<f32, 4>, ax: f32, ay: f32) -> f32 {
+    let z = fmax(vz(w) * vz(w), 1.0e-9)
+    0.5 * ((1.0 + (sq(vx(w) * ax) + sq(vy(w) * ay)) / z).sqrt() - 1.0)
+}
+priv fn vndf(wo: simd<f32, 4>, ax: f32, ay: f32, p: P2) -> simd<f32, 4> {
+    let vh = norm(v3(vx(wo) * ax, vy(wo) * ay, vz(wo)))
+    let l2 = sq(vx(vh)) + sq(vy(vh))
+    let t1 = if l2 > 1.0e-9 { v3(0.0 - vy(vh), vx(vh), 0.0) * sp(1.0 / l2.sqrt()) } else { v3(1.0, 0.0, 0.0) }
+    let t2 = cross(vh, t1)
+    let d = disk(p)
+    let s = 0.5 * (1.0 + vz(vh))
+    let y = mix(fmax(0.0, 1.0 - d.x * d.x).sqrt(), d.y, s)
+    let z = fmax(0.0, 1.0 - d.x * d.x - y * y).sqrt()
+    let n = t1 * sp(d.x) + t2 * sp(y) + vh * sp(z)
+    norm(v3(vx(n) * ax, vy(n) * ay, fmax(vz(n), 1.0e-6)))
+}
+
+/// Scattering split into diffuse and glossy parts, both already multiplied by the cosine.
+@derive(Copy)
+pub struct Scatter { d: simd<f32, 4>, s: simd<f32, 4>, pdf: f32 }
+
+pub fn Lobes.eval(l: Lobes, w: simd<f32, 4>) -> Scatter {
+    let wi = to_local(l.f, w)
+    if l.hair { return hair_eval(l, wi) }
+    let ci = vz(wi)
+    let co = vz(l.wo)
+    if ci <= 1.0e-5 || co <= 1.0e-5 { return Scatter { d: sp(0.0), s: sp(0.0), pdf: 0.0 } }
+    let h = norm(wi + l.wo)
+    let hv = fmax(dot(h, l.wo), 1.0e-6)
+    let fr = schlick(hv)
+    let f = l.f0 + (g3(1.0) - l.f0) * sp(fr)
+    let lo = ggx_l(l.wo, l.ax, l.ay)
+    let li = ggx_l(wi, l.ax, l.ay)
+    let d = ggx_d(h, l.ax, l.ay)
+    let spec = f * sp(d / (4.0 * co * (1.0 + lo + li)))
+    let pdf = l.pd * ci * INV_PI + l.ps * d / (4.0 * co * (1.0 + lo))
+    // Burley diffuse, plus a fuzz lobe that lights up at grazing angles
+    let f90 = 0.5 + 2.0 * l.rough * hv * hv
+    let fd = (1.0 + (f90 - 1.0) * schlick(ci)) * (1.0 + (f90 - 1.0) * schlick(co))
+    let dif = l.base * sp(fd * INV_PI * ci * (1.0 - fr * 0.6)) + g3(l.sheen * schlick(hv) * ci * 0.9)
+    if l.coat <= 0.0 { return Scatter { d: dif, s: spec, pdf } }
+    let fc = l.coat * (0.04 + 0.96 * fr)
+    let dc = ggx_d(h, l.ac, l.ac)
+    let lc = ggx_l(l.wo, l.ac, l.ac)
+    // what the lacquer turns away, on the way in or on the way out, never reaches the layers below
+    let keep = sp((1.0 - l.coat * (0.04 + 0.96 * schlick(co))) * (1.0 - l.coat * (0.04 + 0.96 * schlick(ci))))
+    Scatter {
+        d: dif * keep,
+        s: spec * keep + g3(fc * dc / (4.0 * co * (1.0 + lc + ggx_l(wi, l.ac, l.ac)))),
+        pdf: pdf + l.pc * dc / (4.0 * co * (1.0 + lc)),
+    }
+}
+
+/// Picks a direction in world space. A zero vector means the sample went under the surface.
+pub fn Lobes.pick(l: Lobes, p: P2, k: f32) -> simd<f32, 4> {
+    let w = if l.hair {
+        let z = 1.0 - 2.0 * p.x
+        let r = fmax(0.0, 1.0 - z * z).sqrt()
+        v3(r * (TAU * p.y).cos(), r * (TAU * p.y).sin(), z)
+    } else if k < l.pd { cosine_dir(p) } else {
+        let h = if k < l.pd + l.ps { vndf(l.wo, l.ax, l.ay, p) } else { vndf(l.wo, l.ac, l.ac, p) }
+        h * sp(2.0 * dot(h, l.wo)) - l.wo
+    }
+    if !l.hair && vz(w) <= 1.0e-5 { return sp(0.0) }
+    xf_dir(l.f, w)
+}
+
+/// Fibre scattering about the strand direction x: a white reflection off the cuticle, a tinted
+/// second one shifted toward the root, and a little diffuse.
+priv fn hair_eval(l: Lobes, wi: simd<f32, 4>) -> Scatter {
+    let si = vx(wi)
+    let so = vx(l.wo)
+    let ci = fmax(1.0 - si * si, 1.0e-4).sqrt()
+    let co = fmax(1.0 - so * so, 1.0e-4).sqrt()
+    let cphi = clamp((vy(wi) * vy(l.wo) + vz(wi) * vz(l.wo)) / (ci * co), -1.0, 1.0)
+    let half = (0.5 * (1.0 + cphi)).sqrt()
+    let sum = si + so
+    let b = 0.10 + l.rough * 0.25
+    let m1 = gauss(sum + 0.07, b) / (b * 1.7725)
+    let m2 = gauss(sum - 0.12, b * 1.9) / (b * 3.3678)
+    let fr = 0.05 + 0.95 * schlick(half * ci)
+    let r = m1 * half * 0.25 * fr * 0.95
+    let trt = m2 * sq(sq(half)) * 0.30
+    let front = sat(vz(wi) * 0.5 + 0.6)
+    Scatter { d: l.base * sp(ci * 0.25 * front), s: (g3(r) + l.f0 * sp(trt * 3.2)) * sp(ci), pdf: 1.0 / (4.0 * PI) }
+}
+@inline(always) pub fn vsqrt(a: simd<f32, 4>) -> simd<f32, 4> { std.simd.f32x4.sqrt(vmax(a, sp(0.0))) }

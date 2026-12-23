@@ -1,0 +1,113 @@
+/// Things that have no business being in the same shot.
+namespace elevator
+
+pub struct Chaos { ball: u32, planets: Vec<u32>, ring: u32, glass_door: u32, spark: u32, sparks: Vec<u32> }
+
+pub const JUPITER: u64 = 0
+pub const SATURN: u64 = 1
+pub const NEPTUNE: u64 = 2
+pub const EARTHLY: u64 = 3
+pub const MARS: u64 = 4
+pub const VENUS: u64 = 5
+pub const MOON: u64 = 6
+pub const ICE: u64 = 7
+
+pub fn Chaos.build(mut w: World, c: Car) -> Chaos {
+    let plain = w.paint(dye(0.5, 0.5, 0.5, 0.8))
+    let ps: Vec<u32> = [
+        w.paint(Paint { kind: GASBALL, base2: v3(0.80, 0.66, 0.50), scale: 1.0, ..dye(0.48, 0.25, 0.12, 0.6) }),
+        w.paint(Paint { kind: GASBALL, base2: v3(0.86, 0.72, 0.46), scale: 0.8, ..dye(0.62, 0.45, 0.24, 0.6) }),
+        w.paint(Paint { kind: GASBALL, base2: v3(0.16, 0.34, 0.86), scale: 0.7, ..dye(0.05, 0.12, 0.52, 0.6) }),
+        w.paint(Paint { kind: TERRA, coat: 0.3, ..dye(0.02, 0.05, 0.14, 0.3) }),
+        w.paint(Paint { kind: ROCK, base2: v3(0.30, 0.09, 0.035), scale: 0.9, ..dye(0.52, 0.19, 0.07, 0.9) }),
+        w.paint(Paint { kind: GASBALL, base2: v3(0.88, 0.74, 0.48), scale: 0.5, ..dye(0.70, 0.48, 0.20, 0.6) }),
+        w.paint(Paint { kind: ROCK, base2: v3(0.22, 0.21, 0.20), scale: 1.2, ..dye(0.52, 0.50, 0.47, 0.9) }),
+        w.paint(Paint { kind: GASBALL, base2: v3(0.60, 0.86, 0.90), scale: 0.4, ..dye(0.36, 0.66, 0.74, 0.6) }),
+    ]
+    let b = Mesh.new()
+    b.ball(xf_id(), 1.0, 128, plain)
+    // Saturn's rings: thin bands with real gaps
+    let dust = w.paint(Paint { kind: RINGS, base2: v3(0.78, 0.66, 0.48), ..dye(0.36, 0.27, 0.17, 0.8) })
+    let r = Mesh.new()
+    let bands: [(f32, f32); 5] = [(1.24f32, 1.52f32), (1.535, 1.94), (2.03, 2.20), (2.215, 2.27), (2.36, 2.39)]
+    for q in bands {
+        let base = r.pos.len().to_u32()
+        let n: u32 = 200
+        for i in 0..n + 1 {
+            let a = TAU * i.to_f32() / n.to_f32()
+            let _ = r.vert(v3(q.0 * a.cos(), 0.0, q.0 * a.sin()), v3(0.0, 1.0, 0.0))
+            let _ = r.vert(v3(q.1 * a.cos(), 0.0, q.1 * a.sin()), v3(0.0, 1.0, 0.0))
+        }
+        for i in 0..n { r.quad(base + i * 2, base + i * 2 + 1, base + i * 2 + 3, base + i * 2 + 2, dust) }
+    }
+    // doors with a view: reality came back with the wrong ones
+    let pane = w.paint(Paint { kind: GLASS, ..dye(0.93, 0.96, 0.95, 0.0) })
+    let g = Mesh.new()
+    for s in 0u32..2 { g.rbox(move_by(if s == 0 { -0.250 } else { 0.250 }, 1.07, 0.0), 0.025, 1.07, 0.018, 0.004, c.steel) }
+    g.rbox(move_by(0.0, 0.10, 0.0), 0.225, 0.10, 0.018, 0.004, c.steel_h)
+    g.rbox(move_by(0.0, 2.10, 0.0), 0.225, 0.04, 0.018, 0.004, c.steel_h)
+    g.face(v3(-0.225, 0.20, 0.0), v3(0.225, 0.20, 0.0), v3(0.225, 2.06, 0.0), v3(-0.225, 2.06, 0.0), pane)
+    let k = Mesh.new()
+    k.ball(xf_id(), 1.0, 10, plain)
+    let sparks: Vec<u32> = [
+        w.paint(glowing(14.0, 7.0, 2.4)), w.paint(glowing(3.0, 6.0, 15.0)), w.paint(glowing(10.0, 3.0, 12.0)), w.paint(glowing(12.0, 11.0, 9.0)),
+    ]
+    Chaos { ball: w.put(move b), planets: move ps, ring: w.put(move r), glass_door: w.put(move g), spark: w.put(move k), sparks: move sparks }
+}
+
+/// A set of instances that can be stamped many times over.
+pub fn stamp(mut st: Stage, group: [Inst], a: Xf, b: Xf) {
+    for i in group { st.insts.push(Inst { mask: i.mask, mat: i.mat, tint: i.tint, tex: i.tex, glow: i.glow, seed: i.seed, ..put_moving(i.mesh, mul(a, i.x0), mul(b, i.x0)) }) }
+}
+
+/// Balls on an invisible table: a frictionless, perfectly elastic simulation in the plane.
+@derive(Copy)
+pub struct Orbiter { p: simd<f32, 4>, v: simd<f32, 4>, r: f32, roll: Xf, hit: f32, kind: u64 }
+
+pub fn break_shot(t: f32) -> Vec<Orbiter> {
+    let set: [(u64, f32, f32, f32); 11] = [
+        (MOON, 1.0f32, -21.0f32, 0.25f32), (JUPITER, 2.1, 0.0, 0.0), (NEPTUNE, 1.3, 3.0, -1.75), (VENUS, 1.15, 2.85, 1.75), (SATURN, 1.7, 6.0, -3.5), (EARTHLY, 1.05, 5.35, 0.1), (MARS, 0.8, 5.3, 2.9),
+        (ICE, 1.3, 8.2, 1.55), (MARS, 0.65, 8.2, -0.75), (MOON, 0.6, 7.6, 4.4), (VENUS, 0.9, 9.2, -5.6),
+    ]
+    let bs: Vec<Orbiter> = []
+    for s in set { bs.push(Orbiter { kind: s.0, r: s.1, p: v3(s.2, 0.0, s.3), v: sp(0.0), roll: xf_id(), hit: -1.0 }) }
+    bs[0].v = v3(62.0, 0.0, 0.0)
+    let dt: f32 = 1.0 / 1920.0
+    let n = (t / dt + 0.5).to_u32()
+    let clock: f32 = 0.0
+    for _ in 0..n {
+        clock += dt
+        for i in 0..bs.len() {
+            let o = bs[i]
+            o.p = o.p + o.v * sp(dt)
+            let s = len(o.v)
+            if s > 0.01 { o.roll = mul(rot_axis(cross(v3(0.0, 1.0, 0.0), o.v), s * dt / o.r), o.roll) }
+            bs[i] = o
+        }
+        for i in 0..bs.len() {
+            for j in i + 1..bs.len() {
+                let a = bs[i]
+                let b = bs[j]
+                let d = b.p - a.p
+                let l = len(d)
+                if l >= a.r + b.r { continue }
+                let nn = d * sp(1.0 / l)
+                let rel = dot(b.v - a.v, nn)
+                if rel >= 0.0 { continue }
+                let ma = a.r * a.r
+                let mb = b.r * b.r
+                let imp = -2.0 * rel / (1.0 / ma + 1.0 / mb)
+                a.v = a.v - nn * sp(imp / ma)
+                b.v = b.v + nn * sp(imp / mb)
+                let over = (a.r + b.r - l) * 0.5
+                a.p = a.p - nn * sp(over)
+                b.p = b.p + nn * sp(over)
+                if a.hit < 0.0 { a.hit = clock }
+                if b.hit < 0.0 { b.hit = clock }
+                bs[i] = a
+                bs[j] = b
+            }
+        }
+    }
+    bs
+}

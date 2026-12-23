@@ -1,0 +1,339 @@
+/// Floor 404: a courtroom above a galaxy, its bench, and those who sit there. The lift stands
+/// at the origin with its doors toward +z.
+namespace elevator
+
+/// A robed figure one and a half units tall, hands on the bench in front of it (toward -z).
+struct RobeShape { cloth: u32, lining: u32, hands: bool }
+impl Sdf for RobeShape {
+    fn dist(s: Self, p: simd<f32, 4>) -> f32 {
+        let q = v3(fabs(vx(p)), vy(p), vz(p))
+        let a = std.f32.atan2(vx(p), 0.0 - vz(p))
+        let y = vy(p)
+        let d = sd_cap(p, v3(0.0, -0.10, 0.10), v3(0.0, 1.10, 0.02), 0.78, 0.34)
+        d = smin(d, sd_cap(q, v3(0.0, 1.18, 0.02), v3(0.50, 1.06, 0.02), 0.25, 0.20), 0.16)
+        // heavy folds that start at the shoulders and deepen toward the hem
+        let k = smooth(1.30, 0.35, y)
+        d += 0.042 * k * (a * 13.0 + 2.2 * noise(v3(a * 2.0, y * 1.3, 0.0))).sin() + 0.018 * k * (a * 31.0 + y * 3.0).sin()
+        if s.hands {
+            let e = v3(0.72, 0.74, -0.42)
+            let h = v3(0.40, 0.50, -0.86)
+            let sl = smin(sd_cap(q, v3(0.54, 1.08, 0.0), e, 0.17, 0.17), sd_cap(q, e, h, 0.17, 0.25), 0.10)
+            sl += 0.016 * (vy(q) * 40.0 + 14.0 * vz(q)).sin()
+            sl = smax(sl, 0.0 - sd_cap(q, e, h + (h - e) * sp(0.35), 0.10, 0.21), 0.03)
+            d = smin(d, sl, 0.08)
+        }
+        // a cowl
+        d = smin(d, sd_ring(p, v3(0.0, 1.34, -0.02), norm(v3(0.0, 1.0, -0.35)), 0.24, 0.085) + 0.012 * (a * 9.0).sin(), 0.06)
+        d
+    }
+    fn mat(s: Self, p: simd<f32, 4>) -> u32 { if vy(p) > 1.32 && len(p * v3(1.0, 0.0, 1.0)) < 0.22 { s.lining } else { s.cloth } }
+}
+struct SkullShape { flesh: u32 }
+impl Sdf for SkullShape {
+    fn dist(s: Self, p: simd<f32, 4>) -> f32 {
+        let _ = s.flesh
+        let q = v3(fabs(vx(p)), vy(p), vz(p))
+        let d = sd_egg(p, v3(0.0, 0.06, 0.0), v3(0.235, 0.34, 0.255))
+        d = smin(d, sd_cap(p, v3(0.0, -0.45, 0.06), v3(0.0, -0.1, 0.03), 0.105, 0.13), 0.12)
+        // cheekbones and a long blank jaw; nothing where a mouth should be
+        d = smin(d, sd_egg(q, v3(0.13, -0.02, -0.14), v3(0.09, 0.05, 0.08)), 0.07)
+        d = smin(d, sd_egg(p, v3(0.0, -0.22, -0.10), v3(0.11, 0.13, 0.12)), 0.10)
+        d
+    }
+    fn mat(s: Self, p: simd<f32, 4>) -> u32 { s.flesh }
+}
+struct ClawShape { flesh: u32 }
+impl Sdf for ClawShape {
+    fn dist(s: Self, p: simd<f32, 4>) -> f32 {
+        let _ = s.flesh
+        let d = sd_egg(p, v3(0.0, 0.03, 0.0), v3(0.085, 0.040, 0.10))
+        for i in 0u32..6 {
+            let u = i.to_f32() / 5.0 * 2.0 - 1.0
+            let a = v3(u * 0.075, 0.035, -0.05)
+            let b = v3(u * 0.13, 0.085, -0.19 + 0.05 * u * u)
+            let c = v3(u * 0.16, 0.002, -0.33 + 0.10 * u * u)
+            d = smin(d, smin(sd_cap(p, a, b, 0.024, 0.018), sd_cap(p, b, c, 0.018, 0.005), 0.012), 0.016)
+        }
+        d
+    }
+    fn mat(s: Self, p: simd<f32, 4>) -> u32 { s.flesh }
+}
+
+@derive(Copy)
+struct Gaze { p: simd<f32, 4>, n: simd<f32, 4>, r: f32 }
+pub struct Court {
+    hall: u32
+    bench: u32
+    robe: u32
+    robe_plain: u32
+    skull: u32
+    claw: u32
+    wig: u32
+    eye: u32
+    ring: u32
+    rod: u32
+    knot: u32
+    gavel: u32
+    mug: u32
+    mug_tex: u32
+    quad: u32
+    ink: u32
+    face: Vec<Gaze>
+}
+
+pub fn Court.build(mut w: World, c: Car, o: Office) -> Court needs { std.tasks.Tasks } {
+    let gold = w.paint(Paint { kind: ENAMEL, ..metal(0.92, 0.62, 0.24, 0.20) })
+    let marble = w.paint(Paint { kind: MARBLE, base2: v3(0.62, 0.42, 0.18), scale: 3.2, ..dye(0.026, 0.024, 0.040, 0.07) })
+    let pale = w.paint(Paint { kind: MARBLE, base2: v3(0.24, 0.20, 0.22), scale: 4.0, ..dye(0.42, 0.38, 0.40, 0.16) })
+    let cosmic = w.paint(Paint { kind: COSMIC, base2: v3(0.34, 0.42, 1.0), scale: 1.35, sheen: 1.0, ..dye(0.010, 0.010, 0.026, 0.3) })
+    let flesh = w.paint(Paint { kind: COSMIC, base2: v3(0.55, 0.40, 1.0), scale: 0.36, sheen: 0.55, ..dye(0.012, 0.010, 0.030, 0.3) })
+    let lining = w.paint(Paint { sheen: 0.3, ..dye(0.16, 0.012, 0.020, 0.8) })
+    let velvet = w.paint(Paint { kind: CANVAS, base2: v3(0.040, 0.012, 0.052), sheen: 0.5, ..dye(0.022, 0.008, 0.030, 0.85) })
+    let oracle_ = w.paint(Paint { kind: ORACLE, base2: v3(9.0, 2.0, 0.25), ..dye(9.0, 6.2, 2.2, 0.2) })
+    let horse = w.paint(Paint { kind: KNIT, sheen: 0.4, ..dye(0.80, 0.77, 0.70, 0.9) })
+    let wood = w.paint(Paint { kind: WOOD, base2: v3(0.10, 0.030, 0.012), axis: 1, coat: 0.7, ..dye(0.27, 0.095, 0.035, 0.35) })
+
+    // platform, causeway, inlay
+    let h = Mesh.new()
+    h.cyl(move_by(0.0, -0.95, 27.0), 25.0, 0.80, 0.08, 160, marble)
+    h.cyl(move_by(0.0, -1.95, 27.0), 23.6, 0.30, 0.10, 160, pale)
+    h.rbox(move_by(0.0, -0.35, 1.6), 1.15, 0.20, 3.4, 0.02, marble)
+    for s in 0u32..2 { h.rbox(move_by(if s == 0 { -1.12 } else { 1.12 }, -0.13, 1.6), 0.05, 0.035, 3.4, 0.01, gold) }
+    for i in 0u32..5 { h.torus(mul(move_by(0.0, -0.150, 27.0), scale3(1.0, 0.16, 1.0)), 5.0 + i.to_f32() * 4.6, 0.09, 160, 10, gold) }
+    for i in 0u32..24 { h.rbox(mul(move_by(0.0, -0.1495, 27.0), rot_y(i.to_f32() * TAU / 24.0)), 0.035, 0.012, 23.0, 0.0, gold) }
+    h.torus(move_by(0.0, -0.95, 27.0), 25.0, 0.16, 160, 12, gold)
+
+    // the bench: an arc of panels, pilasters and cornices
+    let b = Mesh.new()
+    let segs: u32 = 23
+    for i in 0..segs {
+        let a = (i.to_f32() - (segs - 1).to_f32() * 0.5) * 0.082
+        let x = mul(move_by(0.0, 0.0, 10.0), mul(rot_y(a), move_by(0.0, 0.0, 30.0)))
+        b.rbox(mul(x, move_by(0.0, 0.55, 0.0)), 1.32, 0.70, 1.70, 0.05, marble)
+        b.rbox(mul(x, move_by(0.0, 4.2, 0.25)), 1.32, 3.4, 1.10, 0.03, marble)
+        b.rbox(mul(x, move_by(0.0, 4.2, -0.87)), 0.92, 2.55, 0.05, 0.03, pale)
+        for f in 0u32..2 {
+            b.rbox(mul(x, move_by(if f == 0 { -0.96 } else { 0.96 }, 4.2, -0.90)), 0.035, 2.65, 0.05, 0.015, gold)
+            b.rbox(mul(x, move_by(0.0, if f == 0 { 1.60 } else { 6.80 }, -0.90)), 0.98, 0.035, 0.05, 0.015, gold)
+        }
+        b.cyl(mul(x, move_by(1.25, 4.2, -0.92)), 0.21, 3.2, 0.03, 24, marble)
+        b.cyl(mul(x, move_by(1.25, 7.25, -0.92)), 0.30, 0.16, 0.05, 24, gold)
+        b.cyl(mul(x, move_by(1.25, 1.35, -0.92)), 0.30, 0.16, 0.05, 24, gold)
+        b.rbox(mul(x, move_by(0.0, 7.75, -0.10)), 1.34, 0.22, 1.55, 0.06, pale)
+        b.rbox(mul(x, move_by(0.0, 8.05, -0.15)), 1.36, 0.10, 1.75, 0.05, gold)
+        b.rbox(mul(x, move_by(0.0, 8.30, -0.10)), 1.35, 0.17, 1.65, 0.06, marble)
+        for s in 0u32..4 { b.rbox(mul(x, move_by(0.0, 0.0 - 0.05 + s.to_f32() * 0.10, -2.0 - (3 - s).to_f32() * 0.7)), 1.40 - (3 - s).to_f32() * 0.03, 0.10 + s.to_f32() * 0.02, 0.38, 0.02, pale) }
+    }
+    // a scale of justice nobody has balanced in a while, set into the middle panel
+    let y0: f32 = 5.0
+    b.rbox(move_by(0.0, y0 - 0.4, 38.98), 0.05, 1.35, 0.05, 0.02, gold)
+    b.rbox(mul(move_by(0.0, y0 + 0.75, 38.98), rot_z(0.16)), 0.80, 0.045, 0.05, 0.02, gold)
+    for s in 0u32..2 {
+        let k: f32 = if s == 0 { -1.0 } else { 1.0 }
+        b.lathe(move_by(k * 0.75, y0 - 0.55 + k * 0.12, 38.95), [P2 { x: 0.0, y: 0.0 }, P2 { x: 0.18, y: 0.03 }, P2 { x: 0.30, y: 0.12 }, P2 { x: 0.32, y: 0.12 }], 40, gold)
+        for q in 0u32..3 { b.tube(xf_id(), [v4(k * 0.75, y0 + 0.75 + k * 0.12, 38.95, 0.012), v4(k * 0.75 + 0.30 * (q.to_f32() * 2.09).cos(), y0 - 0.43 + k * 0.12, 38.95 + 0.10 * (q.to_f32() * 2.09).sin(), 0.012)], 6, gold) }
+    }
+
+    let robe = sculpt(RobeShape { cloth: cosmic, lining, hands: true }, v3(-1.15, -0.30, -1.25), v3(1.15, 1.60, 1.0), 0.016)
+    let robe2 = sculpt(RobeShape { cloth: velvet, lining, hands: false }, v3(-1.0, -0.30, -0.95), v3(1.0, 1.60, 1.0), 0.018)
+    let skull = sculpt(SkullShape { flesh }, v3(-0.32, -0.55, -0.35), v3(0.32, 0.45, 0.32), 0.009)
+    let claw = sculpt(ClawShape { flesh }, v3(-0.20, -0.03, -0.36), v3(0.20, 0.12, 0.12), 0.005)
+
+    // eyes over the whole face, largest in the middle
+    let face: Vec<Gaze> = []
+    let sk = SkullShape { flesh }
+    let try_: u32 = 0
+    while face.len() < 21 && try_ < 900 {
+        let i = try_
+        try_ += 1
+        let az = if i == 0 { 0.0 } else { rnd_in(i, 1, -1.25, 1.25) }
+        let el = if i == 0 { 0.12 } else { rnd_in(i, 2, -0.62, 0.42) }
+        let r = if i == 0 { 0.078 } else { rnd_in(i, 3, 0.016, 0.042) }
+        let p = v3(az.sin() * el.cos(), el.sin(), 0.0 - az.cos() * el.cos()) * sp(0.9)
+        let dir = norm(p)
+        for _ in 0u32..60 { p = p - dir * sp(sk.dist(p) * 0.8) }
+        let ok = true
+        for g in face { if len(g.p - p) < (g.r + r) * 1.12 { ok = false } }
+        if ok { face.push(Gaze { p: p - dir * sp(r * 0.35), n: sdf_normal(sk, p, 0.004), r }) }
+    }
+
+    // the wig: a frizzed crown and rows of tight rolls
+    let wig = Mesh.new()
+    wig.ball(mul(move_by(0.0, 0.135, 0.035), scale3(0.262, 0.300, 0.275)), 1.0, 56, horse)
+    for row in 0u32..6 {
+        let y = 0.27 - row.to_f32() * 0.088
+        let n: u32 = 15
+        for i in 0..n {
+            let a = (i.to_f32() / (n - 1).to_f32() - 0.5) * 4.3
+            let rr = (1.0 - sq((y - 0.10) / 0.36)).sqrt() * 0.265 + 0.028
+            if row > 1 && fabs(a) > 9.0 { continue }
+            let x = mul(move_by((a + PI).sin() * rr * -1.0, y, 0.035 - (a + PI).cos() * rr * 1.05), rot_y(0.0 - a))
+            wig.cyl(mul(x, rot_z(PI * 0.5)), 0.040, 0.040, 0.012, 20, horse)
+            wig.torus(mul(x, mul(move_by(0.040, 0.0, 0.0), rot_z(PI * 0.5))), 0.022, 0.006, 20, 8, horse)
+        }
+    }
+    for i in 0u32..9 {
+        let u = i.to_f32() / 8.0 - 0.5
+        wig.cyl(mul(move_by(u * 0.42, 0.335 - 0.35 * u * u, -0.165 + 0.30 * u * u), mul(rot_z(0.0 - u * 1.2), rot_z(PI * 0.5))), 0.036, 0.028, 0.010, 20, horse)
+    }
+
+    let eye = Mesh.new()
+    eye.ball(xf_id(), 1.0, 56, oracle_)
+    let ring = Mesh.new()
+    ring.torus(xf_id(), 1.0, 0.030, 160, 16, gold)
+    for i in 0u32..48 { ring.rbox(mul(rot_y(i.to_f32() * TAU / 48.0), move_by(1.0, 0.0, 0.0)), 0.012, 0.046, 0.010, 0.003, gold) }
+    let rod = Mesh.new()
+    rod.lathe(xf_id(), [P2 { x: 1.0, y: 0.0 }, P2 { x: 1.0, y: 1.0 }], 18, gold)
+    let knot = Mesh.new()
+    knot.ball(xf_id(), 1.0, 24, gold)
+    let gv = Mesh.new()
+    gv.lathe(rot_z(PI * 0.5), [P2 { x: 0.0, y: -0.095 }, P2 { x: 0.045, y: -0.095 }, P2 { x: 0.052, y: -0.088 }, P2 { x: 0.052, y: -0.055 }, P2 { x: 0.044, y: -0.048 }, P2 { x: 0.044, y: 0.048 }, P2 { x: 0.052, y: 0.055 }, P2 { x: 0.052, y: 0.088 }, P2 { x: 0.045, y: 0.095 }, P2 { x: 0.0, y: 0.095 }], 56, wood)
+    gv.lathe(rot_x(PI * 0.5), [P2 { x: 0.012, y: 0.0 }, P2 { x: 0.012, y: 0.10 }, P2 { x: 0.017, y: 0.20 }, P2 { x: 0.015, y: 0.30 }, P2 { x: 0.0, y: 0.305 }], 28, wood)
+    let mug_tex = w.tex.len().to_u32()
+    w.tex.push(Tex.text("NO. 1", 128, 0.10, 0.2))
+    w.tex.push(Tex.text("DEITY", 128, 0.10, 0.2))
+    Court {
+        hall: w.put(move h), bench: w.put(move b), robe: w.put(move robe), robe_plain: w.put(move robe2), skull: w.put(move skull), claw: w.put(move claw), wig: w.put(move wig),
+        eye: w.put(move eye), ring: w.put(move ring), rod: w.put(move rod), knot: w.put(move knot), gavel: w.put(move gv), mug: o.mug, mug_tex, quad: c.quad, ink: c.ink, face: move face,
+    }
+}
+
+/// An eye at `p` that looks along a mix of its idle direction and the way to the visitor.
+priv fn Court.look(c: Court, mut st: Stage, p: simd<f32, 4>, r: f32, idle: simd<f32, 4>, turn: f32, seed: u32, glow: f32) {
+    let to = norm(v3(0.0, 1.6, 0.0) - p)
+    let z = norm(mix3(idle, to, turn) + v3(noise(v3(st.t * 1.4, seed.to_f32() * 3.7, 0.0)), noise(v3(st.t * 1.4, seed.to_f32() * 3.7, 9.0)), 0.0) * sp(0.10 * (1.0 - turn) + 0.012))
+    let x = aim(p, p + z, v3(0.0, 1.0, 0.0))
+    st.insts.push(Inst { seed, glow, ..put(c.eye, mul(x, scale1(r))) })
+}
+priv fn Court.bar(c: Court, mut st: Stage, a: simd<f32, 4>, b: simd<f32, 4>, r: f32) {
+    let y = b - a
+    let f = frame(norm(y))
+    st.insts.push(put(c.rod, Xf { x: f.x * sp(r), y, z: f.y * sp(r), t: a }))
+}
+/// Rings within rings, each covered in eyes.
+priv fn Court.wheel(c: Court, mut st: Stage, p: simd<f32, 4>, size: f32, turn: f32, seed: u32) {
+    let t = st.t
+    for i in 0u32..4 {
+        let r = size * (1.0 - 0.19 * i.to_f32())
+        let ax = rnd_dir(seed + i, 3)
+        let x = mul(move_to(p), mul(rot_axis(ax, t * (0.7 + 0.35 * i.to_f32()) * (if i & 1 == 0 { 1.0 } else { -1.0 }) + i.to_f32()), scale1(r)))
+        st.insts.push(put(c.ring, x))
+        let n = 16 - 2 * i
+        for k in 0..n {
+            let a = TAU * k.to_f32() / n.to_f32()
+            let q = xf_pt(x, v3(a.cos(), 0.0, a.sin()))
+            c.look(mut st, q, size * 0.066, norm(q - p), turn, seed * 100 + i * 20 + k, 1.0)
+        }
+    }
+    c.look(mut st, p, size * 0.27, norm(rnd_dir(seed, 8) * v3(1.0, 0.3, 1.0)), turn, seed, 1.5)
+}
+/// The shadow of a turning hypercube, with something in the middle.
+priv fn Court.tesseract(c: Court, mut st: Stage, p: simd<f32, 4>, size: f32, turn: f32) {
+    let a = st.t * 0.9
+    let b = st.t * 0.61
+    let v: [simd<f32, 4>; 16] = [sp(0.0); 16]
+    for i in 0u64..16 {
+        let x: f32 = if i & 1 == 0 { -1.0 } else { 1.0 }
+        let y: f32 = if i & 2 == 0 { -1.0 } else { 1.0 }
+        let z: f32 = if i & 4 == 0 { -1.0 } else { 1.0 }
+        let u: f32 = if i & 8 == 0 { -1.0 } else { 1.0 }
+        // rotations in the xu and yz-u planes, then perspective from the fourth axis
+        let x1 = x * a.cos() - u * a.sin()
+        let u1 = x * a.sin() + u * a.cos()
+        let z1 = z * b.cos() - u1 * b.sin()
+        let u2 = z * b.sin() + u1 * b.cos()
+        let k = size * 1.15 / (2.7 - u2)
+        v[i] = p + v3(x1, y, z1) * sp(k)
+    }
+    for i in 0u64..16 {
+        st.insts.push(put(c.knot, mul(move_to(v[i]), scale1(size * 0.055))))
+        for d in 0u64..4 {
+            let j = i ^ (1 << d)
+            if j > i { c.bar(mut st, v[i], v[j], size * 0.026) }
+        }
+    }
+    c.look(mut st, p, size * 0.30, v3(0.3, 0.1, 0.9), turn, 77, 1.6)
+}
+
+/// `turn` runs from 0, everyone minding their own business, to 1, everyone looking at you.
+pub fn Court.place(c: Court, w: World, mut st: Stage, turn: f32) {
+    let t = st.t
+    st.insts.push(put(c.hall, xf_id()))
+    st.insts.push(put(c.bench, xf_id()))
+    // the presiding judge
+    let js: f32 = 11.0
+    let at = v3(0.0, 1.2, 50.0)
+    st.insts.push(Inst { glow: t * 0.5 + 1.0, seed: 1, ..put(c.robe, mul(move_to(at), scale1(js))) })
+    let breathe = 0.10 * (t * 1.1).sin()
+    let hd = mul(move_to(at + v3(0.0, 1.72 * js + breathe, -0.05 * js)), mul(rot_y(mix(0.85, 0.0, turn)), mul(rot_x(mix(0.30, 0.0 - 0.20, turn)), mul(rot_z(mix(0.10, 0.0, turn)), scale1(js * 1.12)))))
+    st.insts.push(Inst { glow: t * 0.8, seed: 2, ..put(c.skull, hd) })
+    st.insts.push(put(c.wig, mul(hd, move_by(0.0, 0.055, 0.012))))
+    for i in 0..c.face.len() {
+        let g = c.face[i]
+        c.look(mut st, xf_pt(hd, g.p), g.r * js * 1.12, norm(xf_dir(hd, g.n)), sat(turn * 1.6 - 0.5 * rnd(i.to_u32(), 4)), i.to_u32() + 300, 1.4)
+    }
+    for s in 0u32..2 {
+        let k: f32 = if s == 0 { -1.0 } else { 1.0 }
+        st.insts.push(Inst { glow: t, seed: 3 + s, ..put(c.claw, mul(move_by(k * 4.2, 8.5, 39.6), mul(rot_y(k * 0.25), scale1(js * 0.95)))) })
+    }
+    st.insts.push(put(c.gavel, mul(move_by(-7.6, 9.0, 39.3), mul(rot_y(0.7), scale1(11.0)))))
+    let mg = mul(move_by(7.7, 8.47, 39.1), mul(rot_y(0.55), scale1(27.0)))
+    st.insts.push(put(c.mug, mul(mg, rot_y(-0.9))))
+    let front = mul(mg, mul(rot_y(PI), move_by(0.0, 0.0, 0.0415)))
+    st.insts.push(decal(w, c.quad, c.mug_tex, mul(front, move_by(0.0, 0.060, 0.0)), 0.034, c.ink))
+    st.insts.push(decal(w, c.quad, c.mug_tex + 1, mul(front, move_by(0.0, 0.034, 0.0)), 0.034, c.ink))
+    // golden rings around the head
+    for i in 0u32..3 {
+        let r = js * (0.62 + 0.17 * i.to_f32())
+        st.insts.push(put(c.ring, mul(move_to(hd.t + v3(0.0, 0.8, 1.0)), mul(rot_axis(v3(1.0, 0.25 * i.to_f32(), 0.35), 1.25 + 0.28 * (t * 0.8 + i.to_f32() * 2.0).sin()), mul(rot_y(t * (0.6 + 0.3 * i.to_f32())), scale1(r)))))) }
+
+    c.wheel(mut st, v3(-19.0, 17.5 + 0.4 * (t * 0.9).sin(), 45.0), 6.2, turn, 11)
+    c.wheel(mut st, v3(33.0, 21.0 + 0.4 * (t * 0.8).sin(), 48.0), 5.0, turn, 23)
+
+    let tp = v3(18.5, 1.0, 46.0)
+    let ty = mix(-0.9, 0.30, turn)
+    st.insts.push(put(c.robe_plain, mul(move_to(tp), mul(rot_y(ty), scale1(8.2)))))
+    c.tesseract(mut st, tp + v3(0.0, 15.6 + 0.3 * (t * 1.3).sin(), 0.0), 3.6, turn)
+    st.insts.push(put(c.ring, mul(move_to(tp + v3(0.0, 15.6, 0.0)), mul(rot_axis(v3(1.0, 0.0, 0.4), 0.5 + 0.2 * t.sin()), scale1(5.0)))))
+
+    // a tall one whose head keeps happening
+    let sp0 = v3(-32.0, 1.0, 50.0)
+    let sy = mix(0.9, -0.62, turn)
+    st.insts.push(put(c.robe_plain, mul(move_to(sp0), mul(rot_y(sy), scale1(9.5)))))
+    for i in 0u32..4 {
+        let k = 1.0 - 0.15 * i.to_f32()
+        let y = 14.2 + 5.4 * i.to_f32() * (1.0 - 0.07 * i.to_f32())
+        let x = mul(move_to(sp0 + v3(0.35 * (t * 1.2 + i.to_f32()).sin(), y, 0.0)), mul(rot_y(sy + (1.0 - turn) * (i.to_f32() - 1.5) * 0.7), scale1(8.8 * k)))
+        st.insts.push(Inst { glow: t * 0.7 + i.to_f32(), seed: 5 + i, ..put(c.skull, x) })
+        c.look(mut st, xf_pt(x, v3(0.0, 0.10, -0.185)), 0.085 * 8.8 * k, norm(xf_dir(x, v3(0.0, 0.0, -1.0))), turn, 500 + i, 1.5)
+        for s in 0u32..2 { c.look(mut st, xf_pt(x, v3(if s == 0 { -0.135 } else { 0.135 }, 0.0, -0.165)), 0.035 * 8.8 * k, norm(xf_dir(x, v3(0.0, 0.0, -1.0))), turn, 510 + i * 2 + s, 1.3) }
+    }
+    // the gallery: rows of eyes in the dark
+    for i in 0u32..330 {
+        let row = i % 11
+        let a = (((i / 11).to_f32() + 0.5 * (row & 1).to_f32()) / 30.0 - 0.5) * 2.5 + 0.02 * (rnd(i, 1) - 0.5)
+        let r = 66.0 + row.to_f32() * 4.2
+        let y = 9.0 + row.to_f32() * 4.6 + 1.6 * rnd(i, 2) + 0.5 * (t * 0.7 + i.to_f32()).sin()
+        let q = v3(a.sin() * r, y, a.cos() * r)
+        let idle = norm(rnd_dir(i, 5) * v3(1.0, 0.4, 1.0) + v3(0.0, 0.0, -0.4))
+        c.look(mut st, q, rnd_in(i, 3, 0.40, 0.95), idle, smooth(0.0, 1.0, turn * 1.8 - 0.8 * rnd(i, 4)), 700 + i, 1.1)
+    }
+}
+pub fn court_light(mut st: Stage) {
+    st.sky = SKY_DEEP
+    st.sky_a = v3(0.030, 0.010, 0.060)
+    st.sky_b = v3(0.012, 0.034, 0.085)
+    st.sky_p = v4(-30.0, -40.0, 420.0, 330.0)
+    st.sky_q = norm(v3(0.20, 0.66, -0.72))
+    st.sky_k = 0.9 + st.t * 0.10
+    st.vol = VOL_MIST
+    st.vol_p = v4(0.0, 6.0, 62.0, 120.0)
+    st.vol_k = 0.0030
+    let gold = v3(1.0, 0.70, 0.36)
+    // warm glow behind the bench, a hard key from high left, a cold rim from the galaxy below
+    st.lights.push(rect_light(v3(0.0, 12.0, 66.0), v3(34.0, 0.0, 0.0), v3(0.0, 9.0, 0.0), gold * sp(7.0), false))
+    st.lights.push(rect_light(v3(-24.0, 44.0, 6.0), v3(7.0, 0.0, 4.0), v3(0.0, 4.0, 5.0), v3(1.0, 0.86, 0.68) * sp(46.0), false))
+    st.lights.push(rect_light(v3(30.0, 30.0, 4.0), v3(5.0, 0.0, -4.0), v3(0.0, 6.0, 0.0), v3(0.42, 0.48, 1.0) * sp(26.0), false))
+    st.lights.push(rect_light(v3(0.0, -22.0, 30.0), v3(40.0, 0.0, 0.0), v3(0.0, 0.0, 30.0), v3(0.30, 0.38, 1.0) * sp(1.6), false))
+    face_lights(mut st, v3(0.0, 10.0, 42.0))
+}

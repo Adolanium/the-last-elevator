@@ -1,0 +1,69 @@
+/// The fast ray caster must agree with the slow, obvious one.
+namespace elevator
+
+priv fn soup(n: u32, size: f32) -> Mesh {
+    let m = Mesh.new()
+    for i in 0..n {
+        let c = rnd_dir(i, 1) * sp(rnd_in(i, 2, 0.0, 3.0))
+        let up = v3(0.0, 1.0, 0.0)
+        let a = m.vert(c + rnd_dir(i, 3) * sp(size), up)
+        let b = m.vert(c + rnd_dir(i, 4) * sp(size), up)
+        let d = m.vert(c + rnd_dir(i, 5) * sp(size), up)
+        m.tri(a, b, d, 0)
+    }
+    m
+}
+/// Moller and Trumbore, one triangle at a time.
+priv fn slow_hit(m: Mesh, o: simd<f32, 4>, d: simd<f32, 4>) -> f32 {
+    let best: f32 = 1.0e9
+    for t in m.tris {
+        let a = m.pos[t.a.to_u64()]
+        let e1 = m.pos[t.b.to_u64()] - a
+        let e2 = m.pos[t.c.to_u64()] - a
+        let p = cross(d, e2)
+        let det = dot(e1, p)
+        if fabs(det) < 1.0e-9 { continue }
+        let s = o - a
+        let u = dot(s, p) / det
+        let q = cross(s, e1)
+        let v = dot(d, q) / det
+        let z = dot(e2, q) / det
+        if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && z > 0.0 && z < best { best = z }
+    }
+    best
+}
+
+test "the tree finds the same nearest triangle as brute force" {
+    let m = soup(240, 0.5)
+    let b = Blas.build(m)
+    let hits: u32 = 0
+    for i in 0u32..400 {
+        let o = rnd_dir(i, 11) * sp(7.0)
+        let d = norm(rnd_dir(i, 12) * sp(2.0) - o)
+        let h = Hit { t: 1.0e9, u: 0.0, v: 0.0, prim: 0, inst: 0 }
+        let got = b.hit(o, d, mut h, 0, false)
+        let want = slow_hit(m, o, d)
+        assert got == (want < 1.0e9)
+        if got {
+            hits += 1
+            assert fabs(h.t - want) < 0.001 * want
+        }
+        // a shadow ray only has to know whether anything is there
+        let any = Hit { t: 1.0e9, u: 0.0, v: 0.0, prim: 0, inst: 0 }
+        assert b.hit(o, d, mut any, 0, true) == got
+    }
+    assert hits > 100
+}
+
+test "a tree refitted to a bent mesh still finds everything" {
+    let m = soup(160, 0.6)
+    let b = Blas.build(m)
+    for i in 0..m.pos.len() { m.pos[i] = m.pos[i] + v3(vy(m.pos[i]) * 0.7, 0.3, 0.0) }
+    b.refit(m)
+    for i in 0u32..200 {
+        let o = rnd_dir(i, 21) * sp(8.0)
+        let d = norm(rnd_dir(i, 22) * sp(2.0) - o)
+        let h = Hit { t: 1.0e9, u: 0.0, v: 0.0, prim: 0, inst: 0 }
+        assert b.hit(o, d, mut h, 0, false) == (slow_hit(m, o, d) < 1.0e9)
+    }
+}

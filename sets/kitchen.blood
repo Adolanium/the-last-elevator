@@ -1,0 +1,209 @@
+/// An office kitchen on an ordinary Monday. The lift opens into it from the origin; the coffee
+/// machine stands against the far wall, straight ahead.
+namespace elevator
+
+pub const WALL_Z: f32 = 5.35
+pub const COFFEE: (f32, f32, f32) = (0.0, 0.92, 5.02)
+
+pub struct Kitchen { room: u32, units: u32, fridge: u32, micro: u32, water: u32, coffee: u32, knob: u32, table: u32, quad: u32, ink: u32, lcd: u32, led: u32, tex: u32, mug: u32, chair: u32, bin: u32, mug_tex: u32, note: u32, plant: u32 }
+
+const T_READY: u32 = 0
+const T_BREW: u32 = 1
+const T_OUT: u32 = 2
+const T_TIME: u32 = 3
+const T_DAVE1: u32 = 4
+const T_DAVE2: u32 = 5
+const T_TEAM: u32 = 6
+const T_PUSH: u32 = 7
+
+pub fn Kitchen.build(mut w: World, c: Car, o: Office, l: Lobby, ct: Court) -> Kitchen {
+    let floor = w.paint(Paint { kind: TILES, base2: v3(0.20, 0.19, 0.17), scale: 0.305, coat: 0.25, ..dye(0.46, 0.44, 0.39, 0.32) })
+    let wall = w.paint(Paint { kind: ENAMEL, ..dye(0.68, 0.67, 0.60, 0.75) })
+    let splash = w.paint(Paint { kind: TILES, base2: v3(0.38, 0.36, 0.31), scale: 0.10, coat: 0.7, ..dye(0.76, 0.76, 0.71, 0.20) })
+    let ceil = w.paint(Paint { kind: TILES, base2: v3(0.80, 0.80, 0.78), scale: 0.61, ..dye(0.70, 0.70, 0.67, 0.95) })
+    let lam = w.paint(Paint { kind: ENAMEL, ..dye(0.58, 0.60, 0.58, 0.45) })
+    let top = w.paint(Paint { kind: CONCRETE, scale: 24.0, coat: 0.5, ..dye(0.24, 0.235, 0.225, 0.35) })
+    let kick = w.paint(dye(0.03, 0.03, 0.03, 0.7))
+    let steel = w.paint(brushed(0.60, 0.30, 0))
+    let chrome = w.paint(metal(0.70, 0.69, 0.67, 0.12))
+    let fridge = w.paint(Paint { kind: ENAMEL, coat: 0.5, ..dye(0.70, 0.69, 0.63, 0.35) })
+    let grime = w.paint(Paint { kind: ENAMEL, ..dye(0.36, 0.31, 0.21, 0.6) })
+    let black = w.paint(Paint { coat: 0.8, ..dye(0.012, 0.012, 0.013, 0.30) })
+    let matte = w.paint(Paint { kind: LEATHER, scale: 3.0, ..dye(0.028, 0.028, 0.030, 0.55) })
+    let white = w.paint(Paint { coat: 0.6, ..dye(0.74, 0.74, 0.72, 0.35) })
+    let blue = w.paint(Paint { kind: GLASS, ..dye(0.42, 0.68, 0.92, 0.0) })
+    let clear = w.paint(Paint { kind: GLASS, ..dye(0.88, 0.86, 0.80, 0.0) })
+    let red = w.paint(Paint { coat: 0.8, ..dye(0.60, 0.02, 0.015, 0.4) })
+    let bluep = w.paint(Paint { coat: 0.8, ..dye(0.02, 0.08, 0.50, 0.4) })
+    let bean = w.paint(Paint { coat: 0.5, ..dye(0.050, 0.020, 0.008, 0.35) })
+    let paper = w.paint(dye(0.82, 0.80, 0.70, 0.9))
+    let yellow = w.paint(dye(0.86, 0.68, 0.10, 0.9))
+    let sky = w.paint(glowing(3.2, 4.0, 5.2))
+    let rail = w.paint(Paint { kind: ENAMEL, ..dye(0.62, 0.62, 0.60, 0.5) })
+
+    let r = Mesh.new()
+    let zf = CAR_D + 0.13
+    let mid = (zf + WALL_Z) * 0.5
+    let hz = (WALL_Z - zf) * 0.5
+    r.rbox(move_by(0.0, -0.05, mid), 2.9, 0.05, hz + 0.1, 0.0, floor)
+    r.rbox(move_by(0.0, 2.72, mid), 2.9, 0.05, hz + 0.1, 0.0, ceil)
+    r.rbox(move_by(0.0, 1.35, WALL_Z + 0.05), 2.9, 1.4, 0.05, 0.0, wall)
+    r.rbox(move_by(0.0, 1.20, WALL_Z - 0.004), 1.90, 0.28, 0.008, 0.0, splash)
+    r.rbox(move_by(2.85, 1.35, mid), 0.05, 1.4, hz + 0.1, 0.0, wall)
+    // the wall on the other side has a window
+    r.rbox(move_by(-2.85, 0.50, mid), 0.05, 0.55, hz + 0.1, 0.0, wall)
+    r.rbox(move_by(-2.85, 2.42, mid), 0.05, 0.33, hz + 0.1, 0.0, wall)
+    r.rbox(move_by(-2.85, 1.57, zf + 0.8), 0.05, 0.53, 0.85, 0.0, wall)
+    r.rbox(move_by(-2.85, 1.57, WALL_Z - 0.35), 0.05, 0.53, 0.45, 0.0, wall)
+    r.rbox(move_by(-2.80, 1.06, mid + 0.18), 0.14, 0.015, 1.35, 0.004, white)
+    r.rbox(move_by(-2.86, 1.57, mid + 0.18), 0.03, 0.52, 0.018, 0.003, white)
+    r.rbox(move_by(-6.0, 2.0, mid), 0.02, 4.0, 6.0, 0.0, sky)
+    for i in 0u32..11 { r.rbox(mul(move_by(-2.78, 2.05 - i.to_f32() * 0.028, mid + 0.18), rot_z(0.5)), 0.018, 0.0008, 1.22, 0.0, white) }
+    // the wall the lift is set into
+    for s in 0u32..2 { r.rbox(move_by(if s == 0 { -1.75 } else { 1.75 }, 1.35, zf), 1.18, 1.4, 0.03, 0.0, wall) }
+    r.rbox(move_by(0.0, 2.45, zf), 0.60, 0.29, 0.03, 0.0, wall)
+    for s in 0u32..2 { r.rbox(move_by(if s == 0 { -0.61 } else { 0.61 }, 1.10, zf + 0.02), 0.055, 1.12, 0.05, 0.005, steel) }
+    r.rbox(move_by(0.0, 2.19, zf + 0.02), 0.665, 0.05, 0.05, 0.005, steel)
+    for s in 0u32..2 { r.rbox(move_by(if s == 0 { -2.79 } else { 2.79 }, 0.05, mid), 0.012, 0.05, hz, 0.003, kick) }
+    // light troughs in the ceiling
+    for i in 0u32..3 {
+        let z = 1.75 + i.to_f32() * 1.35
+        for s in 0u32..2 { r.rbox(move_by(0.0, 2.665, z + (if s == 0 { -0.165 } else { 0.165 })), 0.64, 0.012, 0.012, 0.002, rail) }
+        for s in 0u32..2 { r.rbox(move_by(if s == 0 { -0.63 } else { 0.63 }, 2.665, z), 0.012, 0.012, 0.165, 0.002, rail) }
+    }
+    r.rbox(move_by(1.55, 1.85, WALL_Z - 0.012), 0.24, 0.17, 0.012, 0.003, kick)
+    r.rbox(move_by(1.55, 1.85, WALL_Z - 0.026), 0.225, 0.155, 0.003, 0.0, yellow)
+
+    let u = Mesh.new()
+    for i in 0u32..5 {
+        let x = -1.42 + i.to_f32() * 0.60
+        if i > 4 { continue }
+        u.rbox(move_by(x, 0.49, WALL_Z - 0.31), 0.298, 0.38, 0.28, 0.003, lam)
+        u.rbox(move_by(x, 0.44, WALL_Z - 0.60), 0.285, 0.32, 0.010, 0.004, lam)
+        u.rbox(move_by(x, 0.815, WALL_Z - 0.60), 0.285, 0.040, 0.010, 0.004, lam)
+        u.tube(xf_id(), [v4(x - 0.07, 0.815, WALL_Z - 0.61, 0.005), v4(x - 0.07, 0.815, WALL_Z - 0.637, 0.005), v4(x + 0.07, 0.815, WALL_Z - 0.637, 0.005), v4(x + 0.07, 0.815, WALL_Z - 0.61, 0.005)], 10, chrome)
+        u.tube(xf_id(), [v4(x - 0.23, 0.62, WALL_Z - 0.61, 0.005), v4(x - 0.23, 0.62, WALL_Z - 0.637, 0.005), v4(x - 0.23, 0.72, WALL_Z - 0.637, 0.005), v4(x - 0.23, 0.72, WALL_Z - 0.61, 0.005)], 10, chrome)
+        if i != 2 {
+            u.rbox(move_by(x, 1.90, WALL_Z - 0.17), 0.298, 0.36, 0.16, 0.003, lam)
+            u.rbox(move_by(x, 1.90, WALL_Z - 0.34), 0.288, 0.35, 0.010, 0.004, lam)
+            u.tube(xf_id(), [v4(x + 0.22, 1.60, WALL_Z - 0.35, 0.005), v4(x + 0.22, 1.60, WALL_Z - 0.377, 0.005), v4(x + 0.22, 1.72, WALL_Z - 0.377, 0.005), v4(x + 0.22, 1.72, WALL_Z - 0.35, 0.005)], 10, chrome)
+        }
+    }
+    u.rbox(move_by(-0.22, 0.05, WALL_Z - 0.27), 1.50, 0.05, 0.26, 0.0, kick)
+    u.rbox(move_by(-0.22, 0.895, WALL_Z - 0.31), 1.52, 0.020, 0.325, 0.006, top)
+
+    let f = Mesh.new()
+    f.rbox(move_by(0.0, 0.92, 0.0), 0.36, 0.90, 0.33, 0.020, fridge)
+    f.rbox(move_by(0.0, 1.42, -0.355), 0.358, 0.385, 0.030, 0.020, fridge)
+    f.rbox(move_by(0.0, 0.53, -0.355), 0.358, 0.490, 0.030, 0.020, fridge)
+    f.rbox(move_by(0.0, 0.92, -0.330), 0.350, 0.88, 0.012, 0.0, kick)
+    f.rbox(move_by(0.30, 1.22, -0.405), 0.014, 0.14, 0.014, 0.008, grime)
+    f.rbox(move_by(0.30, 0.86, -0.405), 0.014, 0.14, 0.014, 0.008, grime)
+    f.rbox(move_by(-0.06, 1.50, -0.3862), 0.085, 0.11, 0.0006, 0.0, yellow)
+    f.rbox(mul(move_by(0.13, 1.42, -0.3862), rot_z(0.09)), 0.055, 0.075, 0.0006, 0.0, paper)
+    f.rbox(mul(move_by(-0.22, 1.33, -0.3862), rot_z(-0.12)), 0.05, 0.05, 0.0006, 0.0, paper)
+    let mags: [(f32, f32, u32); 5] = [(-0.06f32, 1.595f32, 0u32), (0.13, 1.480, 1), (-0.22, 1.365, 2), (-0.25, 1.62, 1), (0.06, 1.70, 0)]
+    for q in mags { f.cyl(mul(move_by(q.0, q.1, -0.390), rot_x(PI * 0.5)), 0.012, 0.004, 0.0015, 24, if q.2 == 0 { red } else if q.2 == 1 { bluep } else { black }) }
+
+    let mi = Mesh.new()
+    mi.rbox(move_by(0.0, 0.145, 0.0), 0.25, 0.140, 0.18, 0.010, white)
+    mi.rbox(move_by(-0.055, 0.145, -0.183), 0.180, 0.122, 0.010, 0.006, black)
+    mi.rbox(move_by(0.185, 0.145, -0.182), 0.052, 0.122, 0.008, 0.004, matte)
+    mi.rbox(move_by(0.115, 0.145, -0.205), 0.007, 0.105, 0.007, 0.005, chrome)
+    for i in 0u32..12 { mi.rbox(move_by(0.156 + (i % 3).to_f32() * 0.029, 0.175 - (i / 3).to_f32() * 0.029, -0.191), 0.010, 0.010, 0.002, 0.002, white) }
+
+    let wd = Mesh.new()
+    wd.rbox(move_by(0.0, 0.50, 0.0), 0.16, 0.50, 0.16, 0.025, white)
+    wd.rbox(move_by(0.0, 0.79, -0.152), 0.12, 0.13, 0.014, 0.010, matte)
+    wd.rbox(move_by(0.0, 0.62, -0.185), 0.10, 0.012, 0.045, 0.006, matte)
+    wd.cyl(move_by(-0.045, 0.80, -0.185), 0.012, 0.022, 0.003, 20, bluep)
+    wd.cyl(move_by(0.045, 0.80, -0.185), 0.012, 0.022, 0.003, 20, red)
+    wd.lathe(move_by(0.0, 1.0, 0.0), [P2 { x: 0.045, y: 0.0 }, P2 { x: 0.050, y: 0.05 }, P2 { x: 0.090, y: 0.09 }, P2 { x: 0.132, y: 0.13 }, P2 { x: 0.137, y: 0.16 }, P2 { x: 0.132, y: 0.20 }, P2 { x: 0.137, y: 0.24 }, P2 { x: 0.132, y: 0.28 }, P2 { x: 0.137, y: 0.33 }, P2 { x: 0.125, y: 0.375 }, P2 { x: 0.0, y: 0.385 }], 64, blue)
+
+    // the machine: a squat bean-to-cup unit that has seen things
+    let k = Mesh.new()
+    k.rbox(move_by(0.0, 0.235, 0.08), 0.170, 0.225, 0.150, 0.018, matte)
+    k.rbox(move_by(0.0, 0.385, -0.055), 0.170, 0.085, 0.115, 0.020, matte)
+    k.rbox(move_by(0.0, 0.018, -0.065), 0.165, 0.018, 0.150, 0.008, matte)
+    k.rbox(move_by(0.0, 0.0375, -0.090), 0.120, 0.0035, 0.095, 0.002, steel)
+    for i in 0u32..9 { k.rbox(move_by(-0.096 + i.to_f32() * 0.024, 0.042, -0.090), 0.0035, 0.0010, 0.080, 0.0, kick) }
+    k.rbox(move_by(0.0, 0.185, -0.068), 0.120, 0.115, 0.004, 0.003, steel)
+    k.rbox(move_by(0.0, 0.283, -0.110), 0.042, 0.022, 0.040, 0.008, chrome)
+    for s in 0u32..2 { k.cyl(move_by(if s == 0 { -0.018 } else { 0.018 }, 0.252, -0.118), 0.0075, 0.016, 0.002, 20, chrome) }
+    k.rbox(move_by(0.0, 0.385, -0.1715), 0.160, 0.074, 0.003, 0.002, steel)
+    k.rbox(move_by(-0.030, 0.398, -0.1750), 0.108, 0.036, 0.003, 0.002, black)
+    k.torus(mul(move_by(0.118, 0.392, -0.1755), rot_x(PI * 0.5)), 0.0245, 0.0036, 48, 12, chrome)
+    for i in 0u32..4 { k.cyl(mul(move_by(-0.118 + i.to_f32() * 0.046, 0.336, -0.1755), rot_x(PI * 0.5)), 0.0095, 0.004, 0.002, 28, matte) }
+    k.lathe(move_by(0.0, 0.462, 0.05), [P2 { x: 0.075, y: 0.0 }, P2 { x: 0.110, y: 0.09 }, P2 { x: 0.112, y: 0.10 }, P2 { x: 0.108, y: 0.10 }, P2 { x: 0.072, y: 0.002 }], 56, clear)
+    k.cyl(move_by(0.0, 0.566, 0.05), 0.114, 0.006, 0.003, 56, matte)
+    for i in 0u32..420 {
+        let a = rnd(i, 1) * TAU
+        let y = rnd(i, 2) * 0.055
+        let q = (0.066 + 0.30 * y) * rnd(i, 3).sqrt()
+        k.ball(mul(move_by(q * a.cos(), 0.468 + y, 0.05 + q * a.sin()), mul(rot_axis(rnd_dir(i, 4), rnd(i, 5) * 6.0), scale3(0.0062, 0.0036, 0.0044))), 1.0, 8, bean)
+    }
+    // dried coffee where it always drips
+    k.rbox(move_by(0.05, 0.0366, -0.200), 0.028, 0.0012, 0.012, 0.0, grime)
+    let kb = Mesh.new()
+    kb.lathe(rot_x(PI * -0.5), [P2 { x: 0.0, y: 0.0075 }, P2 { x: 0.017, y: 0.0066 }, P2 { x: 0.0205, y: 0.0045 }, P2 { x: 0.0212, y: 0.0 }], 48, white)
+
+    let tb = Mesh.new()
+    tb.cyl(move_by(0.0, 0.735, 0.0), 0.42, 0.014, 0.005, 72, white)
+    tb.cyl(move_by(0.0, 0.37, 0.0), 0.030, 0.35, 0.003, 28, chrome)
+    tb.cyl(move_by(0.0, 0.012, 0.0), 0.25, 0.012, 0.006, 56, chrome)
+
+    let lcd = w.paint(Paint { kind: LABEL, emit: v3(0.9, 3.4, 3.8), ..dye(0.0, 0.0, 0.0, 0.5) })
+    let led = w.paint(Paint { kind: LABEL, emit: v3(0.5, 4.8, 1.1), ..dye(0.0, 0.0, 0.0, 0.5) })
+    let tex = w.tex.len().to_u32()
+    for s in "READY,BREWING...,OUT OF ORDER,12:00,DO NOT EAT.,- DAVE,TEAMWORK,PUSH".split(",") { w.tex.push(Tex.text(s, 128, 0.075, 0.22)) }
+    let note = w.paint(Paint { kind: LABEL, ..dye(0.05, 0.06, 0.20, 0.8) })
+    Kitchen {
+        room: w.put(move r), units: w.put(move u), fridge: w.put(move f), micro: w.put(move mi), water: w.put(move wd), coffee: w.put(move k), knob: w.put(move kb), table: w.put(move tb),
+        quad: c.quad, ink: c.ink, lcd, led, tex, mug: o.mug, chair: o.chair, bin: o.bin, mug_tex: ct.mug_tex, note, plant: l.plant,
+    }
+}
+/// `press` moves the button, `say` picks the text on the display, `rattle` shakes the machine.
+pub fn Kitchen.place(k: Kitchen, w: World, mut st: Stage, press: f32, say: u32, rattle: simd<f32, 4>) {
+    st.insts.push(put(k.room, xf_id()))
+    st.insts.push(put(k.units, xf_id()))
+    let fr = mul(move_by(1.72, 0.0, WALL_Z - 0.36), xf_id())
+    st.insts.push(put(k.fridge, fr))
+    let back = rot_y(PI)
+    st.insts.push(decal(w, k.quad, k.tex + T_DAVE1, mul(fr, mul(move_by(-0.06, 1.525, -0.3872), back)), 0.038, k.note))
+    st.insts.push(decal(w, k.quad, k.tex + T_DAVE2, mul(fr, mul(move_by(-0.08, 1.475, -0.3872), back)), 0.038, k.note))
+    let mw = move_by(0.80, 0.915, WALL_Z - 0.26)
+    st.insts.push(put(k.micro, mw))
+    if (st.t * 1.0).to_u32() % 2 == 0 { st.insts.push(decal(w, k.quad, k.tex + T_TIME, mul(mw, mul(move_by(0.185, 0.230, -0.1912), back)), 0.036, k.led)) }
+    st.insts.push(put(k.water, move_by(-1.98, 0.0, WALL_Z - 0.24)))
+    st.insts.push(decal(w, k.quad, k.tex + T_TEAM, mul(move_by(1.55, 1.85, WALL_Z - 0.030), back), 0.085, k.ink))
+    let (cx, cy, cz) = COFFEE
+    let m = mul(move_by(cx, cy, cz), move_to(rattle))
+    st.insts.push(put(k.coffee, m))
+    st.insts.push(put(k.knob, mul(m, move_by(0.118, 0.392, -0.1750 + 0.005 * press))))
+    let label = if say == 0 { T_READY } else if say == 1 { T_BREW } else { T_OUT }
+    if say < 3 { st.insts.push(decal(w, k.quad, k.tex + label, mul(m, mul(move_by(-0.030, 0.398, -0.1785), back)), if say == 2 { 0.0405 } else { 0.044 }, k.lcd)) }
+    st.insts.push(put(k.mug, mul(m, mul(move_by(0.0, 0.0425, -0.115), rot_y(2.6)))))
+    // somebody's favourite mug, brought back from somewhere
+    let mg = mul(move_by(-0.36, 0.916, WALL_Z - 0.36), rot_y(-0.25))
+    st.insts.push(put(k.mug, mul(mg, rot_y(-2.3))))
+    let front = mul(mg, mul(back, move_by(0.0, 0.0, 0.0415)))
+    st.insts.push(decal(w, k.quad, k.mug_tex, mul(front, move_by(0.0, 0.060, 0.0)), 0.030, k.ink))
+    st.insts.push(decal(w, k.quad, k.mug_tex + 1, mul(front, move_by(0.0, 0.034, 0.0)), 0.030, k.ink))
+    st.insts.push(put(k.mug, mul(move_by(-0.52, 0.916, WALL_Z - 0.22), rot_y(0.8))))
+    st.insts.push(put(k.mug, mul(move_by(-1.95, 0.75, 3.05), rot_y(1.9))))
+    st.insts.push(put(k.table, move_by(-1.90, 0.0, 2.95)))
+    st.insts.push(put(k.chair, mul(move_by(-1.70, 0.0, 2.20), rot_y(0.35))))
+    st.insts.push(put(k.bin, move_by(1.05, 0.0, WALL_Z - 0.85)))
+    st.insts.push(put(k.plant, mul(move_by(2.45, 0.0, 1.9), scale1(0.85))))
+    // tubes: cold, slightly green, one of them tired
+    for i in 0u32..3 {
+        let z = 1.75 + i.to_f32() * 1.35
+        let tired: f32 = if i == 0 && noise(v3(st.t * 14.0, 0.5, 0.0)) > 0.30 { 0.35 } else { 1.0 }
+        st.lights.push(rect_light(v3(0.0, 2.664, z), v3(0.62, 0.0, 0.0), v3(0.0, 0.0, 0.15), v3(0.86, 1.0, 0.90) * sp(8.5 * tired), true))
+    }
+    st.lights.push(rect_light(v3(-2.78, 1.57, 3.35), v3(0.0, 0.0, 1.1), v3(0.0, 0.48, 0.0), v3(0.72, 0.86, 1.0) * sp(2.6), false))
+    for l in mut st.lights {
+        if vy(l.n) > 0.5 { l.n = sp(0.0) - l.n }
+        if vx(l.n) < -0.5 { l.n = sp(0.0) - l.n }
+    }
+}

@@ -1,0 +1,338 @@
+/// The mixing desk: clips, cues, three rooms, and the master.
+namespace elevator
+
+pub const RATE: u32 = 48000
+pub const SPS: f32 = 48000.0
+
+/// A sound held in memory, interleaved stereo at the film's own rate.
+pub struct Clip { s: Vec<f32> }
+pub fn Clip.silent(secs: f32) -> Clip {
+    let n = (secs * SPS).to_u64() * 2
+    Clip { s: Vec.filled(n, 0.0f32) }
+}
+pub fn Clip.frames(c: Clip) -> u64 { c.s.len() / 2 }
+pub fn Clip.secs(c: Clip) -> f32 { c.frames().to_f32() / SPS }
+pub fn Clip.load(dir: str, name: str) -> Clip needs { std.sys.Fs } fails { std.sys.IoError, audio.Error } {
+    let b = audio.decode_wav(std.sys.Fs.read("$dir/$name.wav")?)?
+    Clip { s: std.mem.take(mut b.samples) }
+}
+/// Scales a clip so its loudest sample sits at `peak`: cue gains then mean the same thing everywhere.
+pub fn Clip.level(mut c: Clip, peak: f32) {
+    let m: f32 = 0.00001
+    for x in c.s { m = fmax(m, x.abs()) }
+    let k = peak / m
+    for x in mut c.s { x = x * k }
+}
+
+pub fn db(x: f32) -> f32 { (x * 0.11512925).exp() }
+pub fn semis(x: f32) -> f32 { (x * 0.05776227).exp() }
+
+/// Which strip of the desk a cue runs through. Music and voice are kept apart so effects can make way for them.
+@derive(Copy, Eq)
+pub enum Strip { Fx, Low, Voice, Music }
+
+/// One event on the film clock.
+@derive(Copy)
+pub struct Cue {
+    at: f32 = 0.0
+    from: f32 = 0.0
+    len: f32 = 99.0
+    gain: f32 = 0.0
+    pitch: f32 = 0.0
+    bend: f32 = 0.0
+    pan: f32 = 0.0
+    pan_to: f32 = 0.0
+    rise: f32 = 0.002
+    fall: f32 = 0.02
+    swell: f32 = 0.0
+    hp: f32 = 0.0
+    lp: f32 = 0.0
+    lp_to: f32 = 0.0
+    wide: f32 = 1.0
+    dry: f32 = 1.0
+    car: f32 = 0.0
+    hall: f32 = 0.0
+    void: f32 = 0.0
+    strip: Strip = .Fx
+}
+
+/// Everything that is being summed: four dry strips and the three rooms they can be sent to.
+pub struct Desk {
+    frames: u64
+    stops: Vec<f32>
+    fx: Vec<f32>
+    low: Vec<f32>
+    voice: Vec<f32>
+    music: Vec<f32>
+    car: Vec<f32>
+    hall: Vec<f32>
+    void: Vec<f32>
+}
+/// `stops` are the moments when everything, tails included, is cut dead.
+pub fn Desk.new(secs: f32, move stops: Vec<f32>) -> Desk {
+    let frames = (secs * SPS).to_u64()
+    let n = frames * 2
+    Desk {
+        frames, stops: move stops, fx: Vec.filled(n, 0.0f32), low: Vec.filled(n, 0.0f32), voice: Vec.filled(n, 0.0f32), music: Vec.filled(n, 0.0f32)
+        car: Vec.filled(n, 0.0f32), hall: Vec.filled(n, 0.0f32), void: Vec.filled(n, 0.0f32)
+    }
+}
+
+/// Lays a clip on the desk: resampled with a band-limited kernel, bent, filtered, enveloped, panned and sent.
+pub fn Desk.play(mut d: Desk, c: Clip, q: Cue) {
+    let src = c.frames()
+    if src < 4 { return }
+    let r0 = semis(q.pitch)
+    let r1 = semis(q.pitch + q.bend)
+    let avail = (c.secs() - q.from) / (0.5 * (r0 + r1))
+    let len = fmin(q.len, avail)
+    let fall = q.fall
+    for s in d.stops {
+        if s > q.at + 0.001 {
+            if s - q.at < len {
+                len = s - q.at
+                fall = fmin(fall, 0.006)
+            }
+            break
+        }
+    }
+    if len <= 0.0 { return }
+    let n = (len * SPS).to_u64()
+    let first = (q.at * SPS).to_i64()
+    let g = db(q.gain)
+    let hpl = audio.CytomicSvf.new(fmax(q.hp, 10.0), 0.7071)
+    let hpr = hpl
+    let lpl = audio.CytomicSvf.new(if q.lp > 0.0 { q.lp } else { 20000.0 }, 0.7071)
+    let lpr = lpl
+    let glide = q.lp > 0.0 && q.lp_to > 0.0
+    let pos: f64 = (q.from * SPS).to_f64()
+    for i in 0..n {
+        let t = i.to_f32() / SPS
+        let x = t / len
+        let rate = (r0 + (r1 - r0) * x).to_f64()
+        let at = first + i.to_i64()
+        let k = pos
+        pos += rate
+        if at < 0 { continue }
+        let o = at.to_u64()
+        if o >= d.frames { break }
+        let (l, r) = audio.sinc_stereo_bandlimited(c.s.view_of(), src, k, rate)
+        if glide && i & 31 == 0 {
+            let f = q.lp * (x * (q.lp_to / q.lp).ln()).exp()
+            lpl.set_params(f, 0.7071)
+            lpr.set_params(f, 0.7071)
+        }
+        if q.hp > 0.0 {
+            l = hpl.step(.HighPass, l)
+            r = hpr.step(.HighPass, r)
+        }
+        if q.lp > 0.0 {
+            l = lpl.step(.LowPass, l)
+            r = lpr.step(.LowPass, r)
+        }
+        let env = g * sat(t / fmax(q.rise, 0.0005)) * sat((len - t) / fmax(fall, 0.0005))
+        if q.swell > 0.0 { env = env * (q.swell * (x - 1.0)).exp() }
+        let m = 0.5 * (l + r)
+        l = m + (l - m) * q.wide
+        r = m + (r - m) * q.wide
+        let a = (clamp(q.pan + (q.pan_to - q.pan) * x, -1.0, 1.0) + 1.0) * 0.25 * PI
+        l = l * env * a.cos() * 1.4142
+        r = r * env * a.sin() * 1.4142
+        let j = o * 2
+        match q.strip {
+            .Fx => {
+                d.fx[j] += l * q.dry
+                d.fx[j + 1] += r * q.dry
+            }
+            .Low => {
+                d.low[j] += l * q.dry
+                d.low[j + 1] += r * q.dry
+            }
+            .Voice => {
+                d.voice[j] += l * q.dry
+                d.voice[j + 1] += r * q.dry
+            }
+            .Music => {
+                d.music[j] += l * q.dry
+                d.music[j + 1] += r * q.dry
+            }
+        }
+        if q.car > 0.0 {
+            d.car[j] += l * q.car
+            d.car[j + 1] += r * q.car
+        }
+        if q.hall > 0.0 {
+            d.hall[j] += l * q.hall
+            d.hall[j + 1] += r * q.hall
+        }
+        if q.void > 0.0 {
+            d.void[j] += l * q.void
+            d.void[j + 1] += r * q.void
+        }
+    }
+}
+
+/// How the lift's loudspeaker is heard from a given moment on: level, band, crushing, and rooms.
+@derive(Copy)
+pub struct Ear {
+    at: f32
+    gain: f32 = -120.0
+    hp: f32 = 30.0
+    lp: f32 = 18000.0
+    crush: f32 = 0.0
+    car: f32 = 0.0
+    hall: f32 = 0.0
+    void: f32 = 0.0
+    ease: f32 = 0.012
+}
+
+/// The music never stops, never slows and never notices: it runs on the film clock and only its perspective changes.
+/// `where_` maps film time to track time, for the one moment the record skips.
+pub fn Desk.loudspeaker(mut d: Desk, c: Clip, ears: [Ear], where_: (f32) -> f32) {
+    let hl = audio.CytomicSvf.new(30.0, 0.7071)
+    let hr = hl
+    let ll = audio.CytomicSvf.new(18000.0, 0.7071)
+    let lr = ll
+    let gain: f32 = 0.0
+    let hp: f32 = 30.0
+    let lp: f32 = 18000.0
+    let (crush, car, hall, void) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let e: u64 = 0
+    let held_l: f32 = 0.0
+    let held_r: f32 = 0.0
+    let n = c.frames()
+    for i in 0..d.frames {
+        let t = i.to_f32() / SPS
+        while e + 1 < ears.len && t >= ears[e + 1].at { e += 1 }
+        let q = ears[e]
+        if i & 15 == 0 {
+            let k = 1.0 - (-16.0 / (SPS * fmax(q.ease, 0.0005))).exp()
+            gain += ((if q.gain < -100.0 { 0.0 } else { db(q.gain) }) - gain) * k
+            hp = hp * (k * (q.hp / hp).ln()).exp()
+            lp = lp * (k * (q.lp / lp).ln()).exp()
+            crush = q.crush
+            car += (q.car - car) * k
+            hall += (q.hall - hall) * k
+            void += (q.void - void) * k
+            hl.set_params(hp, 0.7071)
+            hr.set_params(hp, 0.7071)
+            ll.set_params(lp, 0.7071)
+            lr.set_params(lp, 0.7071)
+        }
+        let p = where_(t)
+        if p < 0.0 { continue }
+        let (l, r) = audio.sinc_stereo_bandlimited(c.s.view_of(), n, (p * SPS).to_f64(), 1.0)
+        if crush > 0.0 {
+            // the undecorated build of the soundtrack: few bits, fewer samples
+            let hold = (2.0 + 9.0 * crush).to_u64()
+            if i % hold == 0 {
+                let steps = 64.0 - 54.0 * crush
+                held_l = (l * steps).round() / steps
+                held_r = (r * steps).round() / steps
+            }
+            l = held_l
+            r = held_r
+        }
+        l = ll.step(.LowPass, hl.step(.HighPass, l)) * gain
+        r = lr.step(.LowPass, hr.step(.HighPass, r)) * gain
+        let j = i * 2
+        d.music[j] += l
+        d.music[j + 1] += r
+        d.car[j] += l * car
+        d.car[j + 1] += r * car
+        d.hall[j] += l * hall
+        d.hall[j + 1] += r * hall
+        d.void[j] += l * void
+        d.void[j + 1] += r * void
+    }
+}
+
+/// A room: feeds `send` through it and adds the result to `out`. At every time in `stops` the air goes dead at once.
+priv fn room(send: [f32], mut out: Vec<f32>, t60: f32, pre: f32, damp: f32, gain: f32, stops: [f32]) {
+    let rev = audio.HouseholderFdnReverb.new(t60, pre, damp)
+    rev.set_input_hpf_hz(90.0)
+    rev.set_early_level(0.5)
+    let n = send.len / 2
+    let s: u64 = 0
+    for i in 0..n {
+        let t = i.to_f32() / SPS
+        let shut: f32 = 1.0
+        if s < stops.len {
+            shut = sat((stops[s] - t) / 0.012)
+            if t >= stops[s] {
+                rev.reset()
+                s += 1
+                shut = 1.0
+            }
+        }
+        let (l, r) = rev.step(send[i * 2], send[i * 2 + 1], i & 1 == 0)
+        out[i * 2] += l * gain * shut
+        out[i * 2 + 1] += r * gain * shut
+    }
+}
+
+/// What to listen to: the film, or one side of it with the other muted. Used to check that the band is never lost.
+@derive(Copy, Eq)
+pub enum Stem { Film, Band, Rest }
+
+/// Three bands that add back up to the input exactly.
+@derive(Copy)
+pub struct Split { lo: audio.CytomicSvf, hi: audio.CytomicSvf }
+pub fn Split.new() -> Split { Split { lo: audio.CytomicSvf.new(480.0, 0.7071), hi: audio.CytomicSvf.new(4600.0, 0.7071) } }
+/// The middle band, where the melody lives.
+pub fn Split.mid(mut s: Split, x: f32) -> f32 {
+    let up = x - s.lo.step(.LowPass, x)
+    up - s.hi.step(.HighPass, up)
+}
+
+/// Sums the strips. The effects are ridden by hand, so to speak: an impact lands at full strength, and a tenth of
+/// a second later its middle has made way for the tune. Everything but the tune makes way for the judge.
+pub fn Desk.master(mut d: Desk, lufs: f32, stem: Stem) -> audio.Buffer {
+    let tail: Vec<f32> = Vec.filled(d.frames * 2, 0.0f32)
+    room(d.car.view_of(), mut d.fx, 0.42, 4.0, 0.55, 0.9, d.stops)
+    room(d.hall.view_of(), mut d.fx, 1.9, 18.0, 0.45, 0.9, d.stops)
+    room(d.void.view_of(), mut tail, 6.5, 45.0, 0.30, 0.9, d.stops)
+    let out = audio.Buffer.silent(RATE, d.frames)
+    let (talk, tune, din) = (0.0f32, 0.0f32, 0.0f32)
+    let way: f32 = 1.0
+    let quick = 1.0 - (-1.0 / (SPS * 0.010)).exp()
+    let slow = 1.0 - (-1.0 / (SPS * 0.180)).exp()
+    let yield_ = 1.0 - (-1.0 / (SPS * 0.070)).exp()
+    let back_ = 1.0 - (-1.0 / (SPS * 0.260)).exp()
+    let fl = Split.new()
+    let fr = fl
+    let bs = fl
+    let ml = audio.CytomicSvf.new(24.0, 0.7071)
+    let mr = ml
+    let band: f32 = if stem == .Rest { 0.0 } else { 1.0 }
+    let rest: f32 = if stem == .Band { 0.0 } else { 1.0 }
+    for i in 0..d.frames {
+        let j = i * 2
+        let v = fmax(d.voice[j].abs(), d.voice[j + 1].abs())
+        talk += (v - talk) * (if v > talk { quick } else { slow })
+        let duck = 1.0 - 0.5 * sat(talk * 3.0)
+        let l = d.fx[j] * duck + d.low[j] + tail[j]
+        let r = d.fx[j + 1] * duck + d.low[j + 1] + tail[j + 1]
+        let hl = fl.mid(l)
+        let hr = fr.mid(r)
+        let m = bs.mid(0.5 * (d.music[j] + d.music[j + 1])).abs()
+        let n = 0.5 * (hl.abs() + hr.abs())
+        tune += (m - tune) * (if m > tune { quick } else { slow })
+        din += (n - din) * (if n > din { quick } else { slow })
+        let want = if tune > 0.004 { clamp(1.25 * tune / fmax(din, 0.0001), 0.20, 1.0) } else { 1.0 }
+        way += (want - way) * (if want < way { yield_ } else { back_ })
+        l = (l - hl * (1.0 - way) + d.voice[j]) * rest + d.music[j] * band
+        r = (r - hr * (1.0 - way) + d.voice[j + 1]) * rest + d.music[j + 1] * band
+        out.samples[j] = soft(ml.step(.HighPass, l))
+        out.samples[j + 1] = soft(mr.step(.HighPass, r))
+    }
+    if stem != .Film { return out }
+    audio.master_buffer_lufs(out, lufs, -1.0)
+}
+/// Rounds off anything above -4 dB the way a console does, so the limiter never has to grab.
+priv fn soft(x: f32) -> f32 {
+    let a = x.abs()
+    if a < 0.62 { return x }
+    let y = 0.62 + 0.38 * ((a - 0.62) / 0.38).tanh()
+    if x < 0.0 { 0.0 - y } else { y }
+}

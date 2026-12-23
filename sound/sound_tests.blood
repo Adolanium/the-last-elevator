@@ -1,0 +1,62 @@
+/// The band plays on, and lands on the beat.
+namespace elevator
+
+test "sound follows the picture to the frame" {
+    for f in 0..FILM_FRAMES {
+        let s = shot_at(f)
+        assert fabs(on(s.id, 0.0) - s.from.to_f32() / FPS) < 0.0001
+    }
+}
+
+test "the record skips on one groove and then carries on as if nothing had happened" {
+    let a = on(42, SKIP)
+    for i in 1u32..4 { assert fabs(track(a + 0.05) - track(a + 0.05 + i.to_f32() * 0.13)) < 0.002 }
+    let before = track(a - 0.10)
+    let after = track(a + 0.62)
+    assert fabs((after - before) - 0.72) < 0.002
+}
+
+test "each musical entrance lands on the start of a phrase" {
+    assert fabs(track(on(54, SHUT)) - 32.58) < 0.001
+    assert fabs(track(on(80, 0.0)) - 0.035) < 0.001
+}
+
+test "the console rounds off peaks and leaves the rest alone" {
+    assert soft(0.4) == 0.4
+    assert soft(-0.4) == -0.4
+    let last: f32 = -2.0
+    for i in 0u32..400 {
+        let y = soft(i.to_f32() * 0.01 - 2.0)
+        assert y >= last && y.abs() <= 1.0
+        last = y
+    }
+}
+
+test "the middle band holds the melody and not the rumble" {
+    assert tone_through(1500.0) > 0.8
+    assert tone_through(50.0) < 0.15
+    assert tone_through(14000.0) < 0.35
+}
+priv fn tone_through(hz: f32) -> f32 {
+    let s = Split.new()
+    let m: f32 = 0.0
+    for i in 0u32..9600 {
+        let y = s.mid((i.to_f32() * TAU * hz / SPS).sin())
+        if i > 4800 { m = fmax(m, y.abs()) }
+    }
+    m
+}
+
+test "a cue is heard where it is placed, and nowhere else" {
+    let d = Desk.new(1.0, [])
+    let c = Clip { s: Vec.filled(9600, 0.5f32) }
+    d.play(c, Cue { at: 0.5 })
+    let early: f32 = 0.0
+    let there: f32 = 0.0
+    for i in 0..d.frames {
+        let x = d.fx[i * 2].abs()
+        if i < 23900 { early = fmax(early, x) } else if i < 28700 { there = fmax(there, x) }
+    }
+    assert early == 0.0
+    assert there > 0.1
+}

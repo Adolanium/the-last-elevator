@@ -1,0 +1,364 @@
+/// Unhandled exception: everything at once, then nothing at all.
+namespace elevator
+
+/// Car and passenger as a stamp, doors open, lamp on.
+priv fn boxed_gerald(mut w: World, mut k: Kit, gl: f32, door: f32) -> Vec<Inst> {
+    let tmp = Stage.new(camera(sp(0.0), v3(0.0, 0.0, 1.0), 40.0))
+    tmp.t = gl
+    let c = CarPose { door, extinguisher: false, light: 0.0, shell: true, ..CarPose.idle(k.car) }
+    k.car.place(w, mut tmp, c)
+    // small things nobody could see from here
+    let keep: Vec<Inst> = []
+    for i in tmp.insts { if i.tex == NONE && i.mesh != k.car.button { keep.push(i) } }
+    keep.push(Inst { glow: 2.6, ..put(k.chaos.spark, mul(move_by(0.0, CAR_H + 0.02, 0.0), scale3(0.58, 0.02, 0.50))) })
+    keep[keep.len() - 1].mat = k.car.lamp
+    if door > 0.0 {
+        tmp.insts.clear()
+        k.g.place(mut w, mut tmp, Pose.stand(move_by(0.0, 0.0, 0.18), gl))
+        for i in tmp.insts { keep.push(i) }
+    }
+    keep
+}
+
+/// Lifts within lifts: rings that shrink toward a point and never get there.
+priv fn shot_recursion(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    st.sky = SKY_DEEP
+    st.sky_a = v3(0.018, 0.030, 0.080)
+    st.sky_b = v3(0.050, 0.012, 0.060)
+    st.sky_p = v4(0.0, 0.0, -900.0, 420.0)
+    st.sky_q = norm(v3(0.2, 0.25, 1.0))
+    st.sky_k = gl * 0.5
+    let group = boxed_gerald(mut w, mut k, gl, 1.0)
+    let h = 0.5 / FPS
+    let s: f32 = 0.74
+    let fold = 0.10 + 0.55 * ease(0.1, 1.0, t)
+    for l in 0u32..20 {
+        for shell in 0u32..2 {
+            let n: u32 = if shell == 0 { 10 } else { 18 }
+            for i in 0..n {
+                let a = recursed(l, shell, i, n, s, fold, t)
+                let b = recursed(l, shell, i, n, s, fold, t + h)
+                if vz(a.t) > 3.0 { continue }
+                stamp(mut st, group.view_of(), a, b)
+            }
+        }
+    }
+    st.lights.push(sun_light(v3(0.5, 0.7, 0.75), 0.05, v3(1.0, 0.86, 0.70) * sp(3.4)))
+    st.lights.push(sun_light(v3(-0.8, -0.2, 0.5), 0.05, v3(0.35, 0.50, 1.0) * sp(2.2)))
+    st.lights.push(sun_light(v3(0.05, 0.25, 1.0), 0.10, v3(1.0, 0.80, 0.60) * sp(2.6)))
+    st.cam = camera(v3(0.0, 0.0, 2.6), v3(0.0, 0.0, -10.0), mix(84.0, 96.0, t))
+    st.cam.up = norm(v3((0.35 * t).sin(), 1.0, 0.0))
+    st.bounces = 3
+    g.exposure = 1.7
+    g.bloom = 0.09
+}
+priv fn recursed(l: u32, shell: u32, i: u32, n: u32, s: f32, fold: f32, t: f32) -> Xf {
+    let lv = l.to_f32() - 1.4 - 2.3 * t
+    let k = std.f32.pow(s, lv)
+    let dir: f32 = if shell == 0 { 1.0 } else { -1.0 }
+    let a = TAU * (i.to_f32() + 0.5 * (l & 1).to_f32()) / n.to_f32() + dir * (0.30 * lv + 0.35 * t)
+    let r: f32 = if shell == 0 { 4.6 } else { 8.6 }
+    // the whole nest leans over itself the deeper it goes
+    let bend = fold * (1.0 - k) * 1.1
+    let z = -30.0 * (1.0 - k) - 4.0 * k
+    let axis = v3(9.0 * (1.0 - bend.cos()) / fmax(fold, 0.01) * 0.25, 5.0 * bend.sin() * fold, z)
+    let p = axis + v3(a.cos() * r * k, a.sin() * r * k, 0.0)
+    mul(move_to(p), mul(rot_z(a - PI * 0.5), mul(rot_x(-0.22), mul(scale1(k), move_by(0.0, -1.25, 0.0)))))
+}
+
+priv fn space(mut st: Stage, gl: f32) {
+    st.sky = SKY_DEEP
+    st.sky_a = v3(0.050, 0.014, 0.060)
+    st.sky_b = v3(0.010, 0.030, 0.075)
+    st.sky_p = v4(-160.0, 130.0, -620.0, 330.0)
+    st.sky_q = norm(v3(0.5, 0.55, 0.7))
+    st.sky_k = gl * 0.3
+}
+priv fn shot_billiards(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    space(mut st, gl)
+    let h = 0.5 / FPS
+    let a = break_shot(t)
+    let b = break_shot(t + h)
+    for i in 0..a.len() {
+        let o = a[i]
+        let q = b[i]
+        st.insts.push(Inst { mat: k.chaos.planets[o.kind], seed: i.to_u32(), ..put_moving(k.chaos.ball, mul(move_to(o.p), mul(o.roll, scale1(o.r))), mul(move_to(q.p), mul(q.roll, scale1(q.r)))) })
+        if o.kind == SATURN {
+            // once struck, the rings keep their own appointments
+            st.insts.push(put_moving(k.chaos.ring, loose_ring(o, t), loose_ring(q, t + h)))
+        }
+    }
+    st.lights.push(sun_light(v3(-0.55, 0.75, 0.55), 0.03, v3(1.0, 0.94, 0.86) * sp(3.6)))
+    st.lights.push(sun_light(v3(0.6, 0.1, -0.8), 0.05, v3(0.35, 0.45, 1.0) * sp(2.6)))
+    let _ = w.meshes.len()
+    let e = ease(0.0, 1.0, t)
+    let hit = gauss(t - 0.33, 0.07)
+    let s0 = shake(t, 0.8 * hit, 30.0)
+    st.cam = dolly(st, t, { x: f32 => (v3(mix(-13.0, -10.0, ease(0.0, 1.0, x)), mix(6.0, 9.5, ease(0.0, 1.0, x)), mix(11.0, 13.5, ease(0.0, 1.0, x))), v3(2.4, 0.0, 0.0)) }, mix(50.0, 56.0, e))
+    st.cam.q0 = st.cam.q0 + s0
+    st.cam.q1 = st.cam.q1 + s0
+    st.bounces = 3
+    g.exposure = 1.1
+    g.bloom = 0.07
+}
+priv fn loose_ring(o: Orbiter, t: f32) -> Xf {
+    let tilt = mul(rot_z(0.42), rot_x(0.30))
+    if o.hit < 0.0 || t < o.hit { return mul(move_to(o.p), mul(tilt, scale1(o.r))) }
+    let a = t - o.hit
+    let p0 = v3(6.0, 0.0, -3.5)
+    let v = v3(-15.0, 6.0, 20.0)
+    mul(move_to(p0 + v * sp(a)), mul(rot_axis(v3(1.0, 0.3, 0.5), a * 7.5), mul(tilt, scale1(o.r))))
+}
+/// It was only ever an office chair.
+priv fn shot_lightspeed(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let go = fmax(t - 0.36, 0.0)
+    let rush = sat(go / 0.10)
+    st.sky = SKY_DRAIN
+    st.sky_p = v3(0.0, 0.0, -1.0)
+    // threads run outward here
+    st.sky_k = 0.02 + 0.30 * rush
+    if t < 0.36 { space(mut st, gl) }
+    st.sky_a = v3(0.02, 0.03, 0.06)
+    let h = 0.5 / FPS
+    st.insts.push(put_moving(k.office.chair, warp_chair(t), warp_chair(t + h)))
+    st.lights.push(sun_light(v3(-0.5, 0.7, 0.6), 0.03, v3(1.0, 0.94, 0.86) * sp(8.0)))
+    st.lights.push(sun_light(v3(0.8, 0.2, -0.5), 0.05, v3(0.35, 0.50, 1.0) * sp(6.0)))
+    if rush > 0.0 { st.lights.push(orb_light(v3(0.0, 0.1, -3.0 - 90.0 * go), 0.4, v3(0.5, 0.75, 1.0) * sp(500.0 * rush * (1.0 - sat((go - 0.10) / 0.16))), true)) }
+    let _ = w.meshes.len()
+    let s = shake(t, 0.10 * rush, 24.0)
+    st.cam = camera(v3(0.0, 0.35, 3.5), v3(0.0, 0.0, 0.0) + s, mix(50.0, 66.0, rush))
+    st.lights.push(rect_light(v3(-1.5, 1.2, 2.6), v3(0.8, 0.0, 0.5), v3(0.0, 0.8, 0.0), v3(1.0, 0.9, 0.8) * sp(16.0), false))
+    face_lights(mut st, sp(0.0))
+    g.exposure = 1.7 + 1.6 * gauss(go - 0.10, 0.05) * sat(go * 100.0)
+    g.streak = 0.10 * rush
+    g.bloom = 0.10
+}
+priv fn warp_chair(t: f32) -> Xf {
+    let go = fmax(t - 0.36, 0.0)
+    let long = 1.0 + 900.0 * go * go
+    mul(move_by(0.0, 0.02 * (t * 6.0).sin(), 0.0 - 1200.0 * go * go * (1.0 + 6.0 * go) - 0.35 * (long - 1.0)), mul(scale3(1.0, 1.0, long), mul(rot_y(0.5 + 1.3 * fmin(t, 0.36)), move_by(0.0, -0.58, 0.0))))
+}
+
+/// The larger loses.
+priv fn shot_holes(mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let u = smooth(0.18, 0.78, t)
+    let b = v3(10.0, -0.8, -46.0)
+    let a0 = v3(-9.0, 1.4, -54.0)
+    st.sky = SKY_HOLES
+    let e = u * u
+    let a = mix3(a0, b, e) + v3(0.0, 3.2 * (e * PI).sin(), 0.0)
+    st.sky_p = with_w(a, fmax(2.7 * (1.0 - std.f32.pow(u, 2.2)), 0.02))
+    st.sky_q = with_w(b, 0.95 + 0.25 * gauss(t - 0.84, 0.06))
+    st.t = gl
+    let s = shake(t, 0.25 * u, 16.0)
+    st.cam = camera(v3(0.0, 2.2, 0.0), v3(mix(0.6, 7.4, u), 0.0, -40.0) + s, mix(56.0, 40.0, u))
+    g.exposure = 0.85 + 2.2 * gauss(t - 0.84, 0.05)
+    g.bloom = 0.13
+    g.streak = 0.06
+}
+
+priv fn shot_duck(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    space(mut st, gl)
+    st.sky_p = v4(190.0, 60.0, -520.0, 260.0)
+    let h = 0.5 / FPS
+    let open = ease(0.0, 0.22, t)
+    st.vol = VOL_RIFT
+    st.vol_p = v4(0.0, 0.0, -80.0, 20.0 * open)
+    st.vol_d = v3(0.0, 0.0, 1.0)
+    st.vol_k = 1.0
+    st.vol_t = t
+    if t > 0.10 { k.duck.place(mut st, duck_at(t), duck_at(t + h)) }
+    // the lift, for scale
+    let lift_ = boxed_gerald(mut w, mut k, gl, 1.0)
+    stamp(mut st, lift_.view_of(), drift(t), drift(t + h))
+    st.insts.push(Inst { mat: k.chaos.planets[EARTHLY], ..put(k.chaos.ball, mul(move_by(-45.0, 11.0, -92.0), mul(rot_z(0.4), mul(rot_y(1.0 + t * 0.3), scale1(8.0))))) })
+    st.lights.push(sun_light(v3(-0.50, 0.62, 0.70), 0.03, v3(1.0, 0.95, 0.88) * sp(6.0)))
+    st.lights.push(sun_light(v3(0.75, 0.0, 0.25), 0.05, v3(0.35, 0.45, 1.0) * sp(1.2)))
+    st.lights.push(orb_light(v3(0.0, 0.0, -74.0), 8.0, v3(1.0, 0.45, 0.85) * sp(9.0 * open), false))
+    let s0 = shake(t, 0.9 * sat(1.2 - t), 9.0)
+    let s1 = shake(t + h, 0.9 * sat(1.2 - t), 9.0)
+    let p = v3(0.0, -2.0, 0.0)
+    let q = v3(0.0, 0.6, -70.0)
+    st.cam = Cam { p0: p, p1: p, q0: q + s0, q1: q + s1, ..camera(p, q, 68.0) }
+    g.exposure = 1.35
+    g.bloom = 0.09
+}
+priv fn duck_at(t: f32) -> Xf {
+    let e = ease(0.05, 0.80, t)
+    let z = mix(-122.0, -64.0, e)
+    mul(move_by(0.0, mix(-15.0, -13.2, e) + 0.8 * (t * 6.0).sin(), z), mul(rot_z(0.05 * (t * 7.0).sin()), mul(rot_y(0.42), scale1(22.0))))
+}
+priv fn drift(t: f32) -> Xf { mul(move_by(-11.6 + 0.8 * t, -4.6, -26.0), mul(rot_z(0.12 + 0.12 * t), mul(rot_y(0.50 + 0.3 * t), move_by(0.0, -1.2, 0.0)))) }
+
+/// Reality falls back to what it was built from, and is built again.
+priv fn shot_debug(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let back = ease(0.92, 1.18, t)
+    k.car.warp(mut w, 0.40)
+    let fixed = t > 0.92
+    let c = CarPose { front: false, walls: if fixed { k.car.walls } else { k.car.bent }, extinguisher: true, light: 1.0, floor: 65535, ..CarPose.idle(k.car) }
+    let p = Pose.stand(move_by(0.0, 0.0, -0.10), gl)
+    // the rig's default pose, for as long as nobody has bound an animation to it
+    if t > 0.50 && t < 0.92 {
+        p.left_out = 1.0
+        p.right_out = 1.0
+        p.left = v3(0.745, 1.43, -0.01)
+        p.right = v3(-0.745, 1.43, -0.01)
+        p.left_twist = 1.57
+        p.right_twist = -1.57
+    }
+    p.blink = blink_at(t, 0.70)
+    inside(mut w, mut k, mut st, c, p)
+    st.lights.push(rect_light(v3(0.3, 1.8, 2.2), v3(0.7, 0.0, 0.0), v3(0.0, 0.5, 0.0), v3(1.0, 0.90, 0.80) * sp(4.5), false))
+    face_lights(mut st, v3(0.0, 1.3, 0.0))
+    let steps: [(f32, f32, u32, u32); 6] = [(0.0f32, 0.16f32, 0u32, VIEW_WIRE), (0.16, 0.32, VIEW_WIRE, VIEW_WIRE), (0.32, 0.50, VIEW_WIRE, VIEW_MISSING), (0.50, 0.58, VIEW_NORMAL, VIEW_NORMAL), (0.58, 0.92, VIEW_DEV, VIEW_DEV), (0.92, 1.20, VIEW_DEV, 0)]
+    for s in steps {
+        if t >= s.0 && t < s.1 {
+            // the boundary sweeps from left to right
+            st.view_mode = s.3
+            st.view_next = s.2
+            st.wipe = if s.0 == 0.92 { back } else { sat((t - s.0) / (s.1 - s.0) * 1.05) }
+        }
+    }
+    if t >= 1.18 { st.view_mode = 0; st.view_next = 0 }
+    let cp = v3(0.0, 1.42, 1.92)
+    let hop = shake(std.f32.floor(t * 12.0), 0.03 * (1.0 - back), 3.7)
+    st.cam = camera(cp + hop, v3(0.0, 1.43, 0.0) + hop, 58.0)
+    st.cam.lens = 0.002
+    st.cam.focus = 1.9
+    if t > 0.16 && t < 0.92 { st.cam.lens = 0.0 }
+    g.exposure = 1.5
+    if t < 0.92 && t > 0.10 { g.fringe = 0.004 }
+}
+
+const VAST: f32 = 420.0
+/// Where the pigeon hangs so that its eye is at `e`.
+priv fn vast_pigeon(e: simd<f32, 4>) -> Xf {
+    let r = mul(rot_y(PI * 0.5 - 0.10), scale1(VAST))
+    mul(move_to(e - xf_pt(r, v3(0.0172, 0.3203, 0.1222))), r)
+}
+priv fn window_view(mut st: Stage, gl: f32) {
+    st.sky = SKY_DEEP
+    st.sky_a = v3(0.030, 0.014, 0.060)
+    st.sky_b = v3(0.010, 0.035, 0.080)
+    st.sky_p = v4(130.0, 60.0, 600.0, 330.0)
+    st.sky_q = norm(v3(-0.4, 0.5, -0.7))
+    st.sky_k = gl * 0.2
+    st.lights.push(sun_light(v3(0.35, 0.55, -0.80), 0.02, v3(1.0, 0.93, 0.84) * sp(6.5)))
+    st.lights.push(sun_light(v3(-0.9, 0.15, 0.25), 0.05, v3(0.40, 0.50, 1.0) * sp(4.0)))
+}
+priv fn glass_doors(k: Kit, mut st: Stage) {
+    st.insts.push(put(k.car.jamb, xf_id()))
+    st.insts.push(put(k.chaos.glass_door, mul(move_by(0.0, 0.0, CAR_D + 0.075), scale3(2.0, 1.0, 1.0))))
+}
+priv fn shot_pigeon(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32, second: bool) {
+    window_view(mut st, gl)
+    let c = CarPose { front: false, extinguisher: false, light: 0.5, floor: 65535, ..CarPose.idle(k.car) }
+    let p = Pose.stand(move_by(-0.36, 0.0, 0.20), gl)
+    inside(mut w, mut k, mut st, c, p)
+    glass_doors(k, mut st)
+    let h = 0.5 / FPS
+    let nod = if second { 0.20 * pulse(0.12, 0.27, 0.33, 0.52, t) } else { 0.0 }
+    let x = if second { 0.0 } else { 1.0 }
+    let e0 = v3(9.0 - 12.0 * x - 48.0 * x * (1.0 - ease(-0.45, 0.62, t)), 6.5 + 1.2 * (gl * 1.6).sin(), 78.0)
+    let e1 = v3(9.0 - 12.0 * x - 48.0 * x * (1.0 - ease(-0.45, 0.62, t + h)), 6.5 + 1.2 * ((gl + h) * 1.6).sin(), 78.0)
+    k.pigeon.place(mut w, mut st, vast_pigeon(e0), vast_pigeon(e1), nod, 0.0)
+    let e = ease(0.0, 1.2, t)
+    if second { st.cam = camera(v3(0.05, 1.60, 0.02), v3(0.16, 1.80, 4.0), 52.0) } else { st.cam = camera(v3(0.20, 1.60, mix(-0.74, -0.68, e)), v3(0.18, 1.76, 2.5), 66.0) }
+    st.cam.lens = 0.002
+    st.cam.focus = 30.0
+    g.exposure = 1.4
+}
+priv fn shot_nod(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let c = CarPose { front: false, extinguisher: false, light: 0.55, floor: 65535, ..CarPose.idle(k.car) }
+    let p = Pose.stand(move_by(0.0, 0.0, 0.0), gl)
+    let nod = pulse(0.20, 0.34, 0.38, 0.54, t)
+    p.pitch = -0.02 + 0.085 * nod
+    p.look_y = 0.10 - 0.02 * nod
+    inside(mut w, mut k, mut st, c, p)
+    st.lights.push(rect_light(v3(0.9, 2.3, 2.6), v3(0.7, 0.0, 0.3), v3(0.0, 0.7, 0.2), v3(1.0, 0.92, 0.82) * sp(9.0), false))
+    st.lights.push(rect_light(v3(-1.9, 1.5, 1.8), v3(0.4, 0.0, 0.5), v3(0.0, 0.9, 0.0), v3(0.40, 0.50, 1.0) * sp(7.0), false))
+    face_lights(mut st, v3(0.0, 1.6, 0.0))
+    st.cam = camera(v3(0.0, 1.67, 1.42), v3(0.0, 1.645, 0.0), 30.0)
+    st.cam.lens = 0.007
+    st.cam.focus = 1.30
+    g.exposure = 1.35
+}
+
+pub const CRUNCH: f32 = 1.62
+/// Everything goes down the same hole.
+priv fn shot_collapse(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let u = sat(t / CRUNCH)
+    let e = u * u * u
+    st.sky = SKY_DRAIN
+    st.sky_p = v3(0.0, 0.0, -1.0)
+    st.sky_k = 0.04 + 0.96 * u * u
+    st.sky_a = v3(0.03, 0.02, 0.05)
+    st.hole = v3(0.0, 0.0, -1.0)
+    st.hole_e = 0.035 + 0.34 * u * u * (1.0 - smooth(0.90, 1.0, u))
+    st.hole_s = 0.012 + 0.20 * u * u * (1.0 - smooth(0.90, 1.0, u))
+    st.hole_w = 0.10 + 0.55 * u
+    let h = 0.5 / FPS
+    let car = boxed_gerald(mut w, mut k, gl, 0.0)
+    for i in 0u32..46 {
+        let a = falling(i, t, 34.0)
+        let b = falling(i, t + h, 34.0)
+        if len(a.x) <= 0.0 { continue }
+        let kind = i % 23
+        if i < 8 {
+            let s = scale1([3.4f32, 2.8, 2.2, 2.4, 1.5, 1.9, 1.3, 2.0][i.to_u64()])
+            st.insts.push(Inst { mat: k.chaos.planets[i.to_u64()], seed: i, ..put_moving(k.chaos.ball, mul(a, s), mul(b, s)) })
+            if i == 1 { st.insts.push(put_moving(k.chaos.ring, mul(a, s), mul(b, s))) }
+        } else if kind == 9 { k.duck.place(mut st, mul(a, scale1(4.2)), mul(b, scale1(4.2))) } else if kind % 4 == 0 {
+            st.insts.push(put_moving(k.office.chair, mul(a, scale1(2.6)), mul(b, scale1(2.6))))
+        } else if kind == 13 || kind == 3 { st.insts.push(put_moving(k.office.printer, mul(a, scale1(3.0)), mul(b, scale1(3.0)))) } else if kind % 4 == 1 {
+            st.insts.push(put_moving(k.office.desk, mul(a, scale1(2.0)), mul(b, scale1(2.0))))
+        } else { stamp(mut st, car.view_of(), mul(a, scale1(1.1)), mul(b, scale1(1.1))) }
+    }
+    for i in 100u32..340 {
+        let a = falling(i, t, 26.0)
+        let b = falling(i, t + h, 26.0)
+        st.insts.push(Inst { seed: i, ..put_moving(k.office.sheet, mul(a, scale1(3.0)), mul(b, scale1(3.0))) })
+    }
+    for i in 1000u32..8200 {
+        let a = falling(i, t, 30.0)
+        let b = falling(i, t + h, 30.0)
+        let s = scale1(0.020 + 0.075 * std.f32.pow(rnd(i, 71), 6.0))
+        st.insts.push(Inst { mat: k.chaos.sparks[(i % 4).to_u64()], mask: NO_SHADOW, glow: 0.5 + 2.5 * u, ..put_moving(k.chaos.spark, mul(a, s), mul(b, s)) })
+    }
+    st.lights.push(sun_light(v3(-0.55, 0.55, 0.65), 0.03, v3(1.0, 0.92, 0.82) * sp(6.0 * (1.0 - 0.6 * e))))
+    st.lights.push(orb_light(v3(0.0, 0.0, -60.0), 1.5 + 2.0 * u, v3(1.0, 0.55, 0.22) * sp(120.0 + 260.0 * e), false))
+    let s0 = shake(t, 0.2 + 2.4 * e, 14.0)
+    let s1 = shake(t + h, 0.2 + 2.4 * e, 14.0)
+    let p = v3(0.0, 0.0, mix(0.0, -14.0, e))
+    let q = v3(0.0, 0.0, -60.0)
+    st.cam = Cam { p0: p, p1: p, q0: q + s0, q1: q + s1, up: v3((0.5 * u * u).sin(), 1.0, 0.0), ..camera(p, q, mix(72.0, 92.0, u * u)) }
+    st.bounces = 3
+    // the last light there is
+    let snap = gauss(t - CRUNCH, 0.045)
+    g.exposure = 1.15 + 2.4 * snap
+    g.bloom = 0.12 + 0.35 * snap
+    g.streak = 0.05 + 0.25 * snap
+    g.fringe = 0.001 + 0.010 * u * u
+    g.fade = 1.0 - smooth(CRUNCH + 0.02, CRUNCH + 0.09, t)
+}
+/// Orbit decay: falls as (1 - t)^(2/3), speeds up as it goes, and is drawn out along the way.
+priv fn falling(i: u32, t: f32, wide: f32) -> Xf {
+    let life = CRUNCH * rnd_in(i, 51, 0.62, 1.0)
+    let left = fmax(1.0 - t / life, 0.0)
+    if left <= 0.0 { return Xf { t: v3(0.0, 0.0, -60.0), ..scale1(0.0001) } }
+    let r0 = wide * (0.25 + 0.95 * rnd(i, 52).sqrt())
+    let r = r0 * std.f32.pow(left, 0.6667) + 0.02
+    let a = TAU * rnd(i, 53) + 1.9 * (r0 / r).ln() + 0.5 * t
+    let flat = 0.35 + 0.65 * std.f32.pow(left, 0.8)
+    let z = -60.0 + (rnd(i, 54) - 0.42) * 56.0 * std.f32.pow(left, 0.7)
+    let p = v3(r * a.cos(), r * a.sin() * mix(0.8, 1.0, flat), z)
+    // stretched toward the middle, squeezed across
+    let inward = norm(v3(0.0, 0.0, -60.0) - p)
+    let pull = 1.0 + 9.0 / (1.0 + sq(r * 0.42))
+    let spin_ = rot_axis(rnd_dir(i, 55), TAU * rnd(i, 56) + t * rnd_in(i, 57, 0.6, 3.0))
+    let thin = 1.0 / pull.sqrt()
+    let f = frame(inward)
+    let st_ = Xf { x: squash_axis(spin_.x, f, pull, thin), y: squash_axis(spin_.y, f, pull, thin), z: squash_axis(spin_.z, f, pull, thin), t: p }
+    st_
+}
+priv fn squash_axis(v: simd<f32, 4>, f: Xf, pull: f32, thin: f32) -> simd<f32, 4> { f.x * sp(dot(v, f.x) * thin) + f.y * sp(dot(v, f.y) * thin) + f.z * sp(dot(v, f.z) * pull) }

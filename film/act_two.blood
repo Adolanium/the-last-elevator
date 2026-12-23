@@ -1,0 +1,224 @@
+/// Up: through the roof, through the weather, out of the atmosphere.
+namespace elevator
+
+pub const HIT: f32 = 0.34
+
+/// The low sun and evening air every exterior shares.
+priv fn evening(mut st: Stage, alt: f32) {
+    let sun = norm(v3(-0.80, 0.16, -0.62))
+    st.sky = SKY_AIR
+    st.sky_p = v3(0.0, alt, 0.0)
+    st.sky_q = sun
+    st.sky_a = v3(0.30, 0.24, 0.22)
+    st.sky_b = v3(0.22, 0.34, 0.62)
+    st.fog_col = v3(1.0, 0.80, 0.62)
+    st.lights.push(sun_light(sun, 0.012, v3(1.0, 0.62, 0.34) * sp(11.0)))
+}
+/// A lift that has left the building: car, doors shut, outer skin.
+pub fn free_car(k: Kit, w: World, mut st: Stage, a: Xf, b: Xf) {
+    let from = st.insts.len()
+    let c = CarPose { at: a, shell: true, light: 0.0, ..CarPose.idle(k.car) }
+    k.car.place(w, mut st, c)
+    let step = mul(b, inverse(a))
+    for i in from..st.insts.len() {
+        let x = st.insts[i]
+        st.insts[i] = Inst { x1: mul(step, x.x0), moving: true, ..x }
+    }
+}
+
+priv fn shot_roof(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    evening(mut st, 0.9)
+    let u = t - HIT
+    k.tower.place(k.office, mut st, u)
+    st.haze = 0.00085
+    st.haze_a = v3(0.42, 0.44, 0.55)
+    st.haze_b = v3(2.6, 1.35, 0.62)
+    st.vol = VOL_BURST
+    st.vol_p = v3(0.0, 0.0, 0.0)
+    st.vol_t = u
+    let h = 0.5 / FPS
+    if u > -0.03 {
+        let y0 = 95.0 * u - 1.0
+        free_car(k, w, mut st, move_by(0.0, y0, 0.0), move_by(0.0, y0 + 95.0 * h, 0.0))
+        let f = (0.0 - fmax(u, 0.0) * 4.0).exp()
+        st.lights.push(orb_light(v3(0.0, fmin(3.0 + 60.0 * fmax(u, 0.0), 26.0), 0.0), 1.2, v3(1.0, 0.42, 0.12) * sp(260.0 * f), false))
+    }
+    // he was here first
+    let b = mul(move_by(6.50, 1.15, 17.05), mul(rot_y(2.2), scale1(1.25)))
+    k.pigeon.place(mut w, mut st, b, b, 0.0, 0.35 * smooth(0.05, 0.12, t))
+    let q0 = shake(t, 0.55 * sat(u * 30.0) * (0.0 - fmax(u, 0.0) * 2.2).exp(), 11.0)
+    let q1 = shake(t + h, 0.55 * sat((u + h) * 30.0) * (0.0 - fmax(u, 0.0) * 2.2).exp(), 11.0)
+    let p = v3(7.35, 1.72, 18.75)
+    let up = ease(0.30, 0.75, t)
+    let q = v3(mix(2.4, 1.2, up), mix(1.55, 3.6, up), 4.0)
+    st.cam = Cam { p0: p + q0 * sp(0.04), p1: p + q1 * sp(0.04), q0: q + q0, q1: q + q1, ..camera(p, q, 62.0) }
+    st.cam.lens = 0.006
+    st.cam.focus = mix(2.0, 14.0, ease(0.28, 0.42, t))
+    let _ = gl
+    g.exposure = 1.15
+    g.bloom = 0.09
+    g.streak = 0.02
+}
+priv fn shot_printer(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    evening(mut st, 1.2)
+    k.tower.place(k.office, mut st, 1.2 + t)
+    st.haze = 0.0011
+    st.haze_a = v3(0.42, 0.44, 0.55)
+    st.haze_b = v3(2.6, 1.35, 0.62)
+    st.vol = VOL_BURST
+    st.vol_t = 1.2 + t
+    // printer space: the camera falls alongside it
+    let o = v3(9.0, 27.0, 14.0)
+    let h = 0.5 / FPS
+    let pr = printer_at(o, t)
+    let pr1 = printer_at(o, t + h)
+    st.insts.push(put_moving(k.office.printer, pr, pr1))
+    // a page is always on its way out
+    let every: f32 = 0.17
+    for i in 0u32..9 {
+        let born = i.to_f32() * every - 0.60
+        let a = t - born
+        if a < 0.0 { continue }
+        st.insts.push(Inst { seed: i + 50, ..put_moving(if a > every { k.office.sheet } else { k.office.sheet_flat }, page_at(o, i, a, t, every), page_at(o, i, a + h, t + h, every)) })
+    }
+    // and the chair is having the time of its life
+    let c0 = chair_at(o, t)
+    st.insts.push(put_moving(k.office.chair, c0, chair_at(o, t + h)))
+    let p = o + v3(-0.95 + 0.25 * t, 0.42, 1.55)
+    let q = o + v3(0.22, 0.10, 0.0)
+    let j = shake(t, 0.05, 6.0)
+    let j1 = shake(t + h, 0.05, 6.0)
+    st.cam = Cam { p0: p + j * sp(0.4), p1: p + j1 * sp(0.4), q0: q + j, q1: q + j1, up: norm(v3(0.16, 1.0, 0.0)), ..camera(p, q, 58.0) }
+    st.cam.lens = 0.010
+    st.cam.focus = 1.62
+    st.lights.push(rect_light(o + v3(-1.9, 1.3, 2.0), v3(0.8, 0.0, 0.6), v3(0.0, 0.8, 0.0), v3(1.0, 0.86, 0.74) * sp(7.0), false))
+    face_lights(mut st, o)
+    let _ = gl
+    let _ = w.meshes.len()
+    g.exposure = 1.25
+    g.bloom = 0.08
+}
+priv fn printer_at(o: simd<f32, 4>, t: f32) -> Xf { mul(move_to(o + v3(0.0, -0.22 + 0.03 * (t * 5.0).sin(), 0.0)), mul(rot_z(-0.20 + 0.16 * t), mul(rot_x(0.10 + 0.22 * t), rot_y(-0.55 + 0.45 * t)))) }
+priv fn chair_at(o: simd<f32, 4>, t: f32) -> Xf { mul(move_to(o + v3(1.62 - 0.30 * t, 0.00 + 0.30 * t, -0.7)), mul(rot_z(0.5), mul(rot_x(0.4), mul(rot_y(t * 15.0), move_by(0.0, -0.55, 0.0))))) }
+priv fn page_at(o: simd<f32, 4>, i: u32, a: f32, t: f32, every: f32) -> Xf {
+    let slide = fmin(a / every, 1.0)
+    let out = mul(printer_at(o, t), mul(move_by(0.0, 0.236 + 0.012 * slide, -0.10 + 0.46 * slide), rot_x(-0.04 - 0.05 * slide)))
+    if a <= every { return out }
+    // torn away by the wind of the fall
+    let b = a - every
+    let left = mul(printer_at(o, t - b), mul(move_by(0.0, 0.248, 0.36), rot_x(-0.09)))
+    let v = v3(-0.9 + 1.5 * rnd(i, 3), 1.7 + 1.2 * rnd(i, 4), 0.35 * rnd(i, 5) + 0.1)
+    let p = left.t + v * sp(b) + v3(0.10 * (b * 9.0 + i.to_f32()).sin(), 1.5 * b * b, 0.0)
+    let r = rot_axis(rnd_dir(i, 8), b * rnd_in(i, 9, 4.0, 9.0))
+    let k = mul(r, Xf { t: sp(0.0), ..left })
+    Xf { t: p, ..k }
+}
+
+/// Altitude in kilometres while the shot runs: weather, then none.
+priv fn climb(t: f32) -> f32 { 10.4 + 2.0 * t + 1.2 * ((2.55 * t).exp() - 1.0) * 0.34 }
+priv fn shot_ascent(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let alt = climb(t)
+    let sun = norm(v3(-0.62, 0.13, -0.78))
+    st.sky = SKY_AIR
+    st.sky_p = v3(0.0, alt, 0.0)
+    st.sky_q = sun
+    st.sky_k = 0.5 + 5.5 * smooth(0.0, 1.0, t)
+    let thin = smooth(14.0, 60.0, alt)
+    st.sky_a = mix3(v3(0.55, 0.50, 0.55), v3(0.05, 0.08, 0.16), thin)
+    st.sky_b = mix3(v3(0.25, 0.38, 0.75), v3(0.004, 0.006, 0.012), thin)
+    st.fog_col = v3(1.0, 0.86, 0.74)
+    let heat = smooth(1.0, 1.9, t)
+    st.lights.push(sun_light(sun, 0.006, v3(1.0, 0.86, 0.72) * sp(12.0)))
+    let h = 0.5 / FPS
+    let lean = rot_axis(v3(0.3, 0.0, 1.0), -0.10)
+    let j = shake(gl, 0.10, 14.0)
+    let j1 = shake(gl + h, 0.10, 14.0)
+    let a = mul(move_to(j), mul(lean, mul(rot_y(0.6 + 0.5 * t), move_by(0.0, -1.25, 0.0))))
+    let b = mul(move_to(j1), mul(lean, mul(rot_y(0.6 + 0.5 * (t + h)), move_by(0.0, -1.25, 0.0))))
+    free_car(k, w, mut st, a, b)
+    let ax = lean.y
+    st.vol = VOL_ENTRY
+    st.vol_p = with_w(j, pulse(0.25, 0.75, 1.35, 1.95, t))
+    st.vol_d = ax
+    st.vol_k = heat
+    st.vol_t = gl
+    if heat > 0.0 {
+        let fl = 1.0 + 0.3 * noise(v3(gl * 30.0, 0.0, 0.0))
+        st.lights.push(orb_light(ax * sp(3.0), 0.7, v3(1.0, 0.40, 0.14) * sp(190.0 * heat * fl), false))
+        st.lights.push(orb_light(ax * sp(-3.0) + v3(1.6, 0.0, 1.6), 0.6, v3(1.0, 0.26, 0.10) * sp(60.0 * heat * fl), false))
+    }
+    // pull back as the horizon starts to bend
+    let e = ease(0.0, 2.4, t)
+    let far = mix(11.0, 30.0, e)
+    let az = mix(0.42, 0.10, e)
+    let p = v3(far * az.sin(), mix(4.5, 9.0, e), far * az.cos())
+    let q = v3(mix(-2.0, -5.5, e), mix(-1.4, 0.5, e), 0.0)
+    let s0 = shake(t, 0.35, 5.0)
+    let s1 = shake(t + h, 0.35, 5.0)
+    st.cam = Cam { p0: p, p1: p, q0: q + s0, q1: q + s1, up: norm(v3(0.05, 1.0, 0.0)), ..camera(p, q, mix(66.0, 60.0, e)) }
+    g.exposure = mix(1.0, 1.25, thin)
+    g.bloom = 0.10
+    g.streak = 0.05
+}
+
+priv fn shot_wrist(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    // re-entry, seen from the calm side of the wall
+    let fl = 0.75 + 0.25 * noise(v3(t * 19.0, 5.0, 0.0)) + 0.18 * noise(v3(t * 47.0, 9.0, 0.0))
+    k.car.warp(mut w, 0.42)
+    let c = CarPose { front: false, walls: k.car.bent, extinguisher: false, light: 0.45 * fl, floor: -2147483648, ..CarPose.idle(k.car) }
+    let p = Pose.stand(move_by(0.0, 0.0, -0.10), gl)
+    p.lift = 0.40 + 0.12 * (t * 5.0).sin()
+    let up = ease(0.22, 0.72, t) * (1.0 - ease(1.18, 1.62, t))
+    p.left_out = ease(0.10, 0.30, t) * (1.0 - ease(1.50, 1.80, t))
+    p.left = mix3(v3(0.33, 1.02, 0.16), v3(0.105, 1.335, 0.315), up)
+    p.left_twist = mix(0.0, -1.3, up)
+    let look = ease(0.45, 0.66, t) * (1.0 - ease(1.08, 1.30, t))
+    p.pitch = 0.30 * look
+    p.yaw = 0.10 * look
+    p.look_y = -0.36 * look
+    p.look_x = 0.18 * look
+    p.blink = blink_at(t, 0.98)
+    inside(mut w, mut k, mut st, c, p)
+    // heat glows through the joints from below and behind
+    let hot = v3(1.0, 0.34, 0.08) * sp(9.0 * fl)
+    st.lights.push(rect_light(v3(0.0, 0.05, -0.55), v3(0.8, 0.0, 0.0), v3(0.0, 0.0, 0.12), hot, false))
+    st.lights.push(rect_light(v3(1.3, 1.5, 1.7), v3(0.2, 0.0, -0.2), v3(0.0, 0.8, 0.0), v3(1.0, 0.42, 0.15) * sp(9.0 * fl), false))
+    st.lights.push(rect_light(v3(-0.9, 1.9, 1.8), v3(0.4, 0.0, 0.2), v3(0.0, 0.5, 0.0), v3(0.90, 0.92, 1.0) * sp(3.2), false))
+    face_lights(mut st, v3(0.0, 1.3, 0.0))
+    st.lights[st.lights.len() - 3].n = v3(0.0, 1.0, 0.0)
+    let h = 0.5 / FPS
+    let j0 = shake(t, 0.014, 15.0)
+    let j1 = shake(t + h, 0.014, 15.0)
+    let cp = v3(0.05, 1.56, 1.46)
+    let q = v3(0.03, 1.545, 0.0)
+    st.cam = Cam { p0: cp + j0, p1: cp + j1, q0: q + j0, q1: q + j1, ..camera(cp, q, 46.0) }
+    st.cam.lens = 0.007
+    st.cam.focus = 1.36
+    g.exposure = 1.6
+}
+
+/// From across the city: ninety storeys, and one lift leaving them.
+priv fn shot_launch(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    evening(mut st, 1.0)
+    let u = 0.17 + 0.8 * t
+    k.tower.place(k.office, mut st, u)
+    st.haze = 0.0010
+    st.haze_a = v3(0.42, 0.44, 0.55)
+    st.haze_b = v3(2.6, 1.35, 0.62)
+    st.vol = VOL_BURST
+    st.vol_t = u
+    let h = 0.5 / FPS
+    let y0 = 95.0 * u - 1.0
+    free_car(k, w, mut st, move_by(0.0, y0, 0.0), move_by(0.0, y0 + 95.0 * h, 0.0))
+    st.lights.push(orb_light(v3(0.0, y0 - 6.0, 0.0), 1.6, v3(1.0, 0.45, 0.14) * sp(300.0), true))
+    let e = ease(-0.2, 0.9, t)
+    let p = v3(128.0, 26.0, 150.0)
+    let q = v3(-8.0, mix(-14.0, 34.0, e), 0.0)
+    let s0 = shake(gl, 1.6, 7.0)
+    let s1 = shake(gl + h, 1.6, 7.0)
+    st.cam = Cam { q0: q + s0, q1: q + s1, ..camera(p, q, 52.0) }
+    let _ = w.meshes.len()
+    g.exposure = 1.15
+    g.bloom = 0.09
+    g.streak = 0.04
+}

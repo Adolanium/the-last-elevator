@@ -1,0 +1,107 @@
+/// The film, shot by shot. Every shot is a pure function from its own clock to a stage, so any
+/// frame can be rendered alone and always comes out the same.
+namespace elevator
+
+pub const FPS: f32 = 24.0
+
+/// Everything that is built once.
+pub struct Kit { car: Car, g: Gerald, lobby: Lobby, office: Office, tower: Tower, pigeon: Pigeon, duck: Duck, court: Court, chaos: Chaos, kitchen: Kitchen, words: Words }
+pub fn Kit.build(mut w: World, fine: f32) -> Kit needs { std.tasks.Tasks } {
+    let car = Car.build(mut w)
+    let g = Gerald.build(mut w, fine)
+    let lobby = Lobby.build(mut w, car)
+    let office = Office.build(mut w)
+    let tower = Tower.build(mut w)
+    let pigeon = Pigeon.build(mut w, fine)
+    let duck = Duck.build(mut w, fine)
+    let court = Court.build(mut w, car, office)
+    let chaos = Chaos.build(mut w, car)
+    let kitchen = Kitchen.build(mut w, car, office, lobby, court)
+    let words = Words.build(mut w)
+    Kit { words: move words, kitchen: move kitchen, chaos: move chaos, court: move court, car: move car, g: move g, lobby: move lobby, office: move office, tower: move tower, pigeon: move pigeon, duck: move duck }
+}
+
+/// Name, first frame, and length in frames.
+@derive(Copy)
+pub struct Shot { id: u32, from: u32, to: u32 }
+const CUTS: [(u32, f32); 36] = [
+    (11u32, 0.0f32), (12, 3.0), (21, 4.6), (22, 5.9), (23, 6.65), (24, 7.6), (31, 8.5), (32, 10.1), (33, 11.6), (35, 12.55), (34, 13.3), (41, 14.25), (42, 16.4),
+    (51, 18.2), (52, 19.7), (53, 21.2), (54, 23.5),
+    (61, 24.4), (62, 25.35), (68, 26.3), (63, 26.95), (64, 27.85), (65, 28.8), (661, 30.0), (662, 30.95), (663, 31.55), (67, 32.2),
+    (71, 33.95), (72, 34.8), (721, 35.95), (73, 37.15), (74, 38.65), (79, 40.35), (80, 41.05), (81, 43.05), (99, 45.0),
+]
+pub const FILM_FRAMES: u32 = 1080
+
+pub fn shot_at(frame: u32) -> Shot {
+    for i in 0..CUTS.len() - 1 {
+        let (id, a) = CUTS[i]
+        let (_, b) = CUTS[i + 1]
+        let fa = (a * FPS + 0.5).to_u32()
+        let fb = (b * FPS + 0.5).to_u32()
+        if frame >= fa && frame < fb { return Shot { id, from: fa, to: fb } }
+    }
+    Shot { id: 99, from: FILM_FRAMES, to: FILM_FRAMES + 1 }
+}
+
+/// Hand-held drift and impact shake, in metres.
+pub fn shake(t: f32, amount: f32, speed: f32) -> simd<f32, 4> {
+    let k = t * speed
+    v3(noise(v3(k, 1.3, 0.0)), noise(v3(k, 9.1, 0.0)), noise(v3(k, 17.7, 0.0))) * sp(amount)
+}
+/// A camera on a dolly: positions at shutter open and close, for motion blur.
+priv fn dolly(st: Stage, t: f32, at: f32 -> (simd<f32, 4>, simd<f32, 4>), fov: f32) -> Cam {
+    let _ = st.t
+    let h = 0.5 / FPS
+    let (p0, q0) = at(t)
+    let (p1, q1) = at(t + h)
+    Cam { p1, q1, ..camera(p0, q0, fov) }
+}
+
+/// Builds the stage of `frame`. The shutter is open for half a frame.
+pub fn stage_for(mut w: World, mut k: Kit, frame: u32) -> (Stage, Grade) {
+    let s = shot_at(frame)
+    let t = (frame - s.from).to_f32() / FPS
+    let gl = frame.to_f32() / FPS
+    let st = Stage.new(camera(v3(0.0, 1.5, 3.0), v3(0.0, 1.5, 0.0), 40.0))
+    st.t = gl
+    let g = grade()
+    match s.id {
+        11 => { shot_waiting(mut w, mut k, mut st, mut g, t, gl) },
+        12 => { shot_boarding(mut w, mut k, mut st, mut g, t, gl) },
+        21 => { shot_panel(mut w, mut k, mut st, mut g, t, gl) },
+        22 => { shot_eyes(mut w, mut k, mut st, mut g, t, gl) },
+        23 => { shot_press(mut w, mut k, mut st, mut g, t, gl) },
+        24 => { shot_doors(mut w, mut k, mut st, mut g, t, gl) },
+        31 => { shot_counter(mut w, mut k, mut st, mut g, t, gl) },
+        32 => { shot_forces(mut w, mut k, mut st, mut g, t, gl) },
+        33 => { shot_roof(mut w, mut k, mut st, mut g, t, gl) },
+        34 => { shot_printer(mut w, mut k, mut st, mut g, t, gl) },
+        41 => { shot_ascent(mut w, mut k, mut st, mut g, t * 1.093, gl) },
+        42 => { shot_wrist(mut w, mut k, mut st, mut g, t, gl) },
+        35 => { shot_launch(mut w, mut k, mut st, mut g, t, gl) },
+        51 => { shot_arrival(mut w, mut k, mut st, mut g, t, gl) },
+        52 => { shot_court(mut w, mut k, mut st, mut g, t, gl) },
+        53 => { shot_stare(mut w, mut k, mut st, mut g, t, gl) },
+        54 => { shot_dismiss(mut w, mut k, mut st, mut g, t, gl) },
+        61 => { shot_recursion(mut w, mut k, mut st, mut g, t, gl) },
+        62 => { shot_billiards(mut w, mut k, mut st, mut g, t, gl) },
+        63 => { shot_holes(mut st, mut g, t, gl) },
+        64 => { shot_duck(mut w, mut k, mut st, mut g, t, gl) },
+        65 => { shot_debug(mut w, mut k, mut st, mut g, t, gl) },
+        661 => { shot_pigeon(mut w, mut k, mut st, mut g, t, gl, false) },
+        662 => { shot_nod(mut w, mut k, mut st, mut g, t, gl) },
+        663 => { shot_pigeon(mut w, mut k, mut st, mut g, t, gl, true) },
+        67 => { shot_collapse(mut w, mut k, mut st, mut g, t, gl) },
+        68 => { shot_lightspeed(mut w, mut k, mut st, mut g, t, gl) },
+        72 => { shot_home(mut w, mut k, mut st, mut g, t, gl) },
+        721 => { shot_errand(mut w, mut k, mut st, mut g, t, gl) },
+        73 => { shot_coffee(mut w, mut k, mut st, mut g, t, gl) },
+        74 => { shot_verdict(mut w, mut k, mut st, mut g, t, gl) },
+        _ => { g.fade = 0.0 },
+    }
+    captions(k, mut st, s.id, t, gl)
+    if s.id == 71 || s.id >= 79 && s.id < 100 { g.grain = 0.0 }
+    if st.sky == SKY_AIR { st.effort = 0.55 }
+    st.seal(w)
+    (st, g)
+}

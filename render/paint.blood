@@ -1,0 +1,290 @@
+/// Procedural materials. A `Paint` is a recipe plus its colours; textures are functions of the
+/// undeformed surface position, so they stick to cloth and skin as these move.
+namespace elevator
+
+pub const PLAIN: u32 = 0
+pub const BRUSHED: u32 = 1
+pub const SKIN: u32 = 2
+pub const EYE: u32 = 3
+pub const HAIR: u32 = 4
+pub const CANVAS: u32 = 5
+pub const KNIT: u32 = 6
+pub const MARBLE: u32 = 7
+pub const WOOD: u32 = 8
+pub const CONCRETE: u32 = 9
+pub const TILES: u32 = 10
+pub const LABEL: u32 = 11
+pub const GLASS: u32 = 12
+pub const GLOW: u32 = 13
+pub const ENAMEL: u32 = 14
+pub const COSMIC: u32 = 15
+pub const GASBALL: u32 = 16
+pub const RINGS: u32 = 17
+pub const FACADE: u32 = 18
+pub const ROCK: u32 = 19
+pub const PLUME: u32 = 20
+pub const LEATHER: u32 = 21
+pub const SCREEN: u32 = 22
+pub const PLASMA: u32 = 23
+/// Office paper with something printed on it.
+pub const PAPER: u32 = 24
+/// The iris of something that should not have one: slit pupil, burning rings.
+pub const ORACLE: u32 = 25
+pub const BIRDEYE: u32 = 26
+/// A blue marble with weather.
+pub const TERRA: u32 = 27
+
+@derive(Copy)
+pub struct Paint { kind: u32, base: simd<f32, 4>, base2: simd<f32, 4>, emit: simd<f32, 4>, rough: f32, metal: f32, coat: f32, sheen: f32, aniso: f32, axis: u32, scale: f32 }
+
+pub fn dye(r: f32, g: f32, b: f32, rough: f32) -> Paint {
+    Paint { kind: PLAIN, base: v3(r, g, b), base2: v3(r, g, b), emit: sp(0.0), rough, metal: 0.0, coat: 0.0, sheen: 0.0, aniso: 0.0, axis: 1, scale: 1.0 }
+}
+pub fn metal(r: f32, g: f32, b: f32, rough: f32) -> Paint { Paint { metal: 1.0, ..dye(r, g, b, rough) } }
+/// Steel with brush marks along `axis` (0 x, 1 y, 2 z).
+pub fn brushed(k: f32, rough: f32, axis: u32) -> Paint { Paint { kind: BRUSHED, aniso: 0.75, axis, ..metal(k, k * 0.985, k * 0.955, rough) } }
+pub fn glowing(r: f32, g: f32, b: f32) -> Paint { Paint { kind: GLOW, emit: v3(r, g, b), ..dye(0.0, 0.0, 0.0, 0.5) } }
+
+/// Everything a recipe needs to know about the point being shaded.
+@derive(Copy)
+pub struct Spot {
+    p: simd<f32, 4>
+    n: simd<f32, 4>
+    ng: simd<f32, 4>
+    /// Undeformed position and object-space normal.
+    r: simd<f32, 4>
+    no: simd<f32, 4>
+    d: simd<f32, 4>
+    /// Size of a pixel at this distance.
+    foot: f32
+    t: f32
+    u: f32
+    v: f32
+}
+
+@inline priv fn to_world(i: Inst, n: simd<f32, 4>) -> simd<f32, 4> { norm(v3(dot(i.inv.x, n), dot(i.inv.y, n), dot(i.inv.z, n))) }
+/// Tilts an object-space normal by the slope of the height field `h`.
+pub fn bump(n: simd<f32, 4>, p: simd<f32, 4>, e: f32, k: f32, h: simd<f32, 4> -> f32) -> simd<f32, 4> {
+    let c = h(p)
+    let g = v3(h(p + v3(e, 0.0, 0.0)) - c, h(p + v3(0.0, e, 0.0)) - c, h(p + v3(0.0, 0.0, e)) - c) * sp(k / e)
+    norm(n - (g - n * sp(dot(g, n))))
+}
+@inline priv fn along(axis: u32) -> simd<f32, 4> { if axis == 0 { v3(1.0, 0.0, 0.0) } else if axis == 1 { v3(0.0, 1.0, 0.0) } else { v3(0.0, 0.0, 1.0) } }
+/// Coordinates on the plane that faces the normal most.
+@inline pub fn face_uv(r: simd<f32, 4>, n: simd<f32, 4>) -> P2 {
+    let a = vabs(n)
+    if vy(a) > vx(a) && vy(a) > vz(a) { P2 { x: vx(r), y: vz(r) } } else if vx(a) > vz(a) { P2 { x: vz(r), y: vy(r) } } else { P2 { x: vx(r), y: vy(r) } }
+}
+
+pub fn look(w: World, st: Stage, i: Inst, pt: Paint, q: Spot) -> Surf {
+    let base = pt.base * i.tint
+    let s = Surf { metal: pt.metal, coat: pt.coat, sheen: pt.sheen, aniso: pt.aniso, ..surf(q.n, base, pt.rough) }
+    let r = q.r
+    match pt.kind {
+        BRUSHED => {
+            let ax = along(pt.axis)
+            s.tan = norm(xf_dir(i.x0, ax))
+            // long scratches along the grain, faded out once they are thinner than a pixel
+            let k = (g3(1.0) - ax) * sp(900.0) + ax * sp(9.0)
+            let fade = sat(1.4 - q.foot * 700.0)
+            let g = noise(r * k) * 0.7 + noise(r * k * sp(0.31)) * 0.6
+            let smear = fbm(r * v3(3.1, 2.3, 3.7) + g3(i.seed.to_f32() * 3.3), 3)
+            s.base = base * sp(1.0 + g * 0.08 * fade + smear * 0.02)
+            s.rough = clamp(pt.rough + g * 0.05 * fade + smear * 0.02, 0.06, 0.8)
+            let c = cross(ax, q.no)
+            s.n = to_world(i, norm(q.no + c * sp(g * 0.035 * fade)))
+        },
+        SKIN => { s = skin(i, pt, q) },
+        EYE => { s = eyeball(i, pt, q) },
+        HAIR => {
+            s.hair = true
+            // `r` carries (root..tip, strand id, 0) for strands
+            let k = rnd(vy(r).to_u32(), 5)
+            s.base = base * sp(0.55 + 0.9 * k)
+            s.tan = q.ng
+            s.rough = 0.35
+        },
+        CANVAS => {
+            // garment-dyed cotton twill: diagonal ribs, slubs and wear
+            let uv = face_uv(r, q.no)
+            let f = sat(1.5 - q.foot * 2200.0)
+            let rib = (uv.x * 0.75 + uv.y) * 5200.0
+            let wear = fbm(r * sp(7.0) + g3(3.0), 4)
+            let slub = noise(r * v3(260.0, 60.0, 260.0))
+            let tw = rib.sin() * f
+            s.base = mix3(base, pt.base2 * i.tint, sat(0.35 + wear * 1.1)) * sp(1.0 + tw * 0.16 + slub * 0.12)
+            let no = bump(q.no, r, 0.0016, 0.0011) { x => fbm(x * sp(48.0), 3) }
+            s.n = to_world(i, norm(no + v3(0.5, 0.7, 0.2) * sp(rib.cos() * 0.10 * f)))
+            s.rough = clamp(pt.rough + wear * 0.08, 0.3, 1.0)
+        },
+        KNIT => {
+            let f = sat(1.5 - q.foot * 2500.0)
+            let k = (vx(r) * 4200.0).sin() * (vy(r) * 5200.0).sin() * f
+            s.base = base * sp(1.0 + k * 0.25)
+            s.n = to_world(i, bump(q.no, r, 0.002, 0.0012) { x => fbm(x * sp(34.0), 2) })
+        },
+        MARBLE => { s = marble(i, pt, q) },
+        WOOD => {
+            let ax = along(pt.axis)
+            let k = (g3(1.0) - ax) * sp(9.0) + ax * sp(0.55)
+            let c = r * k + g3(i.seed.to_f32() * 7.7)
+            let warp = fbm(c * sp(0.8), 3)
+            let ring = fract((vx(c) + vy(c) * 0.3 + vz(c) * 0.8) * 1.1 + warp * 2.2)
+            let grain = noise(r * ((g3(1.0) - ax) * sp(620.0) + ax * sp(11.0)))
+            let m = smooth(0.0, 0.7, ring) * (1.0 - smooth(0.88, 1.0, ring))
+            s.base = mix3(base, pt.base2, sat(m * 0.8 + warp * 0.4)) * sp(1.0 + grain * 0.22)
+            s.rough = pt.rough + grain * 0.06
+            s.tan = xf_dir(i.x0, ax)
+        },
+        CONCRETE => {
+            let a = fbm(r * sp(2.1 * pt.scale), 5)
+            let b = fbm(r * sp(23.0 * pt.scale), 3)
+            s.base = base * sp(clamp(1.0 + a * 0.55 + b * 0.35, 0.3, 1.8))
+            s.n = to_world(i, bump(q.no, r, 0.012 / pt.scale, 0.010 / pt.scale) { x => fbm(x * sp(19.0 * pt.scale), 4) })
+        },
+        TILES => {
+            let uv = face_uv(r, q.no)
+            let gx = grid_dist(uv.x, pt.scale)
+            let gy = grid_dist(uv.y, pt.scale)
+            let id = hash2((uv.x / pt.scale + 0.5 + 4096.0).to_u32(), (uv.y / pt.scale + 0.5 + 4096.0).to_u32())
+            let g = 1.0 - smooth(0.0012, 0.0012 + fmax(0.0012, q.foot), fmin(gx, gy))
+            let stain = fbm(r * sp(3.0), 4)
+            s.base = mix3(base * sp(0.93 + 0.14 * unit(id) + stain * 0.18), pt.base2, g)
+            s.rough = mix(clamp(pt.rough + stain * 0.22, 0.05, 1.0), 0.85, g)
+            let tilt = v3(unit(hash1(id)) - 0.5, 0.0, unit(hash1(id ^ 77)) - 0.5) * sp(0.004)
+            s.n = norm(q.n + tilt + v3(1.0, 0.0, 1.0) * sp(noise(r * sp(9.0)) * 0.0035))
+        },
+        ENAMEL => {
+            // sprayed paint: orange peel, dust, and a film of fingerprints
+            let dirt = fbm(r * sp(6.0) + g3(i.seed.to_f32()), 4)
+            s.base = base * sp(1.0 + dirt * 0.14)
+            s.rough = clamp(pt.rough + sat(dirt) * 0.35, 0.03, 1.0)
+            s.n = to_world(i, bump(q.no, r, 0.001, 0.00022) { x => noise(x * sp(420.0)) })
+        },
+        COSMIC => { s = star_flesh(i, pt, q) },
+        GASBALL => { s = gas_giant(i, pt, q) },
+        RINGS => { s = ring_dust(i, pt, q) },
+        FACADE => { s = facade(i, pt, q) },
+        ROCK => {
+            let c = fbm(r * sp(3.0 * pt.scale), 6)
+            let k = cells(r * sp(2.4 * pt.scale))
+            s.base = mix3(base, pt.base2, sat(0.5 + c * 1.6)) * sp(0.6 + 0.6 * smooth(0.05, 0.4, k.f1))
+            s.n = to_world(i, bump(q.no, r, 0.01 / pt.scale, 0.06 / pt.scale) { x => fbm(x * sp(5.0 * pt.scale), 5) + 0.35 * smooth(0.08, 0.36, cells(x * sp(2.4 * pt.scale)).f1) })
+        },
+        PLUME => { s = plumage(i, pt, q) },
+        LEATHER => {
+            let c = cells(r * sp(260.0 * pt.scale))
+            s.n = to_world(i, bump(q.no, r, 0.0006, 0.0007) { x => cells(x * sp(260.0 * pt.scale)).f1 })
+            s.rough = pt.rough + 0.12 * c.f1
+        },
+        SCREEN => { s.emit = pt.emit * sp(i.glow) },
+        GLOW => { s.emit = pt.emit * i.tint * sp(i.glow) },
+        PAPER => {
+            let row = std.f32.floor(vz(r) / 0.0085)
+            let f = fract(vz(r) / 0.0085)
+            let end = 0.080 - 0.05 * unit(hash2((row + 90.0).to_u32(), i.seed + 5)) * (if (row + 90.0).to_u32() % 6 == 0 { 1.0 } else { 0.1 })
+            let word = noise(v3(vx(r) * 160.0, row * 3.1, i.seed.to_f32()))
+            let ink = if fabs(vz(r)) < 0.115 && vx(r) > -0.080 && vx(r) < end && f > 0.32 && f < 0.68 && word > -0.18 { 1.0 } else { 0.0 }
+            s.base = mix3(base, g3(0.10), ink * sat(1.4 - q.foot * 260.0) * 0.85)
+        },
+        TERRA => {
+            let land = smooth(0.0, 0.05, fbm(r * sp(1.7) + g3(3.7), 6))
+            let dry = sat(0.5 + 1.5 * fbm(r * sp(3.1) + g3(8.0), 4))
+            let ice = smooth(0.80, 0.92, fabs(vy(r)) + 0.12 * fbm(r * sp(4.0), 3))
+            let sw = v3(fbm(r * sp(2.2), 3), fbm(r * sp(2.2) + g3(6.0), 3), fbm(r * sp(2.2) + g3(12.0), 3))
+            let cloud = smooth(0.02, 0.38, fbm(r * v3(2.4, 4.2, 2.4) + sw * sp(1.8), 6))
+            let c = mix3(base, mix3(v3(0.045, 0.115, 0.030), v3(0.34, 0.24, 0.12), dry), land)
+            s.base = mix3(mix3(c, g3(0.82), ice), g3(0.86), cloud)
+            s.rough = mix(mix(0.22, 0.8, land), 0.9, cloud)
+            s.coat = 0.0
+            s.sheen = 0.5
+        },
+        ORACLE => { s = oracle(i, pt, q) },
+        BIRDEYE => {
+            let k = norm(q.r)
+            let a = std.f32.acos(clamp(vz(k), -1.0, 1.0))
+            let t = std.f32.atan2(vy(k), vx(k))
+            let ray = noise(v3(t.cos() * 9.0, t.sin() * 9.0, a * 5.0)) * 0.5 + noise(v3(t.cos() * 26.0, t.sin() * 26.0, a * 9.0)) * 0.5
+            let iris = mix3(v3(0.95, 0.42, 0.05), v3(0.75, 0.10, 0.02), smooth(0.50, 0.95, a) + ray * 0.45)
+            s.base = mix3(sp(0.0), mix3(iris, v3(0.03, 0.015, 0.01), smooth(0.93, 1.02, a)), smooth(0.44, 0.475, a + ray * 0.012))
+            s.rough = 0.35
+            s.coat = 1.0
+        },
+        PLASMA => { s.emit = plasma_skin(i, pt, q) },
+        _ => { s.base = base },
+    }
+    if vx(pt.emit) + vy(pt.emit) + vz(pt.emit) > 0.0 && (pt.kind == PLAIN || pt.kind == LABEL || pt.kind == ENAMEL) { s.emit = pt.emit * i.tint * sp(i.glow) }
+    let _ = st.t
+    s
+}
+
+priv fn oracle(i: Inst, pt: Paint, q: Spot) -> Surf {
+    let k = norm(q.r)
+    let a = std.f32.acos(clamp(vz(k), -1.0, 1.0))
+    let t = std.f32.atan2(vy(k), vx(k))
+    let s = surf(q.n, mix3(v3(0.55, 0.50, 0.44), v3(0.35, 0.06, 0.03), sat(0.2 + 1.3 * ridged(k * sp(4.0), 3) - 0.75)), 0.2)
+    s.coat = 1.0
+    let ray = noise(v3(t.cos() * 7.0, t.sin() * 7.0, a * 3.0)) * 0.6 + noise(v3(t.cos() * 23.0, t.sin() * 23.0, a * 7.0)) * 0.4
+    let iris = smooth(0.78, 0.70, a)
+    let slit = len(v3(vx(k) / 0.10, vy(k) / 0.52, 0.0))
+    let pupil = smooth(1.15, 0.95, slit)
+    let glow = (0.5 + 0.8 * ray + 1.2 * gauss(a - 0.62, 0.05) + 1.1 * gauss(slit - 1.25, 0.25)) * iris * (1.0 - pupil)
+    s.base = s.base * sp(1.0 - iris)
+    s.emit = mix3(pt.base, pt.base2, sat(a * 1.5 + ray * 0.5)) * i.tint * sp(fmax(glow, 0.0) * i.glow)
+    s
+}
+
+/// Polished stone slabs with warped veins and hairline joints.
+priv fn marble(i: Inst, pt: Paint, q: Spot) -> Surf {
+    let r = q.r
+    let uv = face_uv(r, q.no)
+    let ix = std.f32.floor(uv.x / pt.scale + 64.0)
+    let iy = std.f32.floor(uv.y / pt.scale + 64.0)
+    let id = hash3(ix.to_u32(), iy.to_u32(), i.seed)
+    let jx = grid_dist(uv.x, pt.scale)
+    let jy = grid_dist(uv.y, pt.scale)
+    let c = v3(uv.x, uv.y, unit(id) * 40.0) * sp(1.5)
+    let warp = v3(fbm(c * sp(1.3), 4), fbm(c * sp(1.3) + g3(9.2), 4), fbm(c * sp(1.3) + g3(21.4), 3))
+    let a = fabs(noise(c * sp(0.9) + warp * sp(2.1)))
+    let b = fabs(noise(c * sp(2.7) + warp * sp(3.0) + g3(5.0)))
+    let vary = sat(0.5 + 1.6 * noise(c * sp(0.7) + g3(31.0)))
+    let vein = (gauss(a, 0.012 + 0.03 * vary) * 0.75 + gauss(a, 0.16) * 0.22) * vary + gauss(b, 0.016) * 0.22 * (1.0 - vary)
+    let cloud = fbm(c * sp(2.2) + warp, 4)
+    let base = mix3(pt.base * sp(1.0 + cloud * 0.28), pt.base2, sat(vein))
+    let g = 1.0 - smooth(0.0006, 0.0006 + fmax(0.0007, q.foot * 0.7), fmin(jx, jy))
+    let s = surf(q.n, mix3(base, pt.base2 * sp(0.35), g) * i.tint, mix(clamp(pt.rough + cloud * 0.04, 0.02, 1.0), 0.6, g))
+    let tilt = v3(unit(hash1(id)) - 0.5, unit(hash1(id ^ 5)) - 0.5, unit(hash1(id ^ 9)) - 0.5) * sp(0.0022)
+    s.n = norm(q.n + tilt)
+    s
+}
+
+/// Curtain wall: every pane has its own tilt, blinds and lights.
+priv fn facade(i: Inst, pt: Paint, q: Spot) -> Surf {
+    let r = q.r
+    if vy(q.no) > 0.7 { return surf(q.n, pt.base2 * sp(1.0 + 0.4 * fbm(r * sp(0.7), 4)), 0.9) }
+    let uv = face_uv(r, q.no)
+    let w: f32 = 1.5
+    let h: f32 = 3.6
+    let cx = std.f32.floor(uv.x / w)
+    let cy = std.f32.floor(uv.y / h)
+    let id = hash3((cx + 900.0).to_u32(), (cy + 900.0).to_u32(), i.seed + (if vx(vabs(q.no)) > 0.5 { 7 } else { 3 }))
+    let fx = fract(uv.x / w)
+    let fy = fract(uv.y / h)
+    let aa = fmax(q.foot, 0.002)
+    let mull = fmin(fmin(fx, 1.0 - fx) * w, fmin(fy, 1.0 - fy) * h)
+    let spandrel = smooth(0.72 - aa / h, 0.72 + aa / h, fy)
+    let m = 1.0 - smooth(0.05 - aa * 0.5, 0.05 + aa * 0.5, mull)
+    let t1 = unit(hash1(id)) - 0.5
+    let t2 = unit(hash1(id ^ 31)) - 0.5
+    let s = surf(norm(q.n + v3(t1, t2, t1 * 0.7) * sp(0.022)), pt.base, 0.03)
+    s.metal = 0.85 * (1.0 - spandrel * 0.6)
+    s.base = mix3(pt.base * sp(0.8 + 0.4 * unit(hash1(id ^ 3))), pt.base2 * sp(0.35), spandrel * 0.6)
+    let lit = if unit(hash1(id ^ 99)) > 0.80 { (1.0 - spandrel) * (0.4 + unit(hash1(id ^ 17))) } else { 0.0 }
+    s.emit = v3(1.0, 0.72, 0.42) * sp(lit * 0.55 * (1.0 - m) * i.glow)
+    if m > 0.0 {
+        s.base = mix3(s.base, g3(0.42), m)
+        s.rough = mix(s.rough, 0.32, m)
+        s.n = norm(mix3(s.n, q.n, m))
+    }
+    s
+}

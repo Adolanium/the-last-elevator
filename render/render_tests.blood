@@ -1,0 +1,78 @@
+/// Light must not appear from nowhere, and the same frame must always be the same frame.
+namespace elevator
+
+/// Light sent back by a surface under a uniform white sky.
+priv fn furnace(s: Surf, tilt: f32) -> f32 {
+    let wo = v3(tilt.sin(), 0.0, tilt.cos())
+    let l = lobes(s, wo)
+    let sum: f32 = 0.0
+    let n: u32 = 4096
+    for i in 0..n {
+        let r = Rng { seed: 77, index: i, dim: 0 }
+        let p = r.pair()
+        let w = l.pick(p, r.one())
+        if dot(w, w) < 0.5 { continue }
+        let e = l.eval(w)
+        if e.pdf > 1.0e-6 { sum += lum(e.d + e.s) / e.pdf }
+    }
+    sum / n.to_f32()
+}
+
+test "no material gives back more light than it gets" {
+    let n = v3(0.0, 0.0, 1.0)
+    for i in 0u32..5 {
+        let tilt = i.to_f32() * 0.33
+        for k in 1u32..6 {
+            let rough = k.to_f32() * 0.19
+            assert furnace(Surf { metal: 1.0, ..surf(n, g3(1.0), rough) }, tilt) < 1.03
+            assert furnace(surf(n, g3(0.8), rough), tilt) < 1.06
+            assert furnace(Surf { coat: 1.0, ..surf(n, g3(0.8), rough) }, tilt) < 1.06
+        }
+    }
+    // a polished metal gives back nearly all of it
+    assert furnace(Surf { metal: 1.0, ..surf(n, g3(1.0), 0.15) }, 0.3) > 0.96
+}
+
+test "contrast keeps black black, grey grey, and never cuts off the shadows" {
+    assert slope(0.0, 1.06) == 0.0
+    assert fabs(slope(0.18, 1.06) - 0.18) < 0.0001
+    let last: f32 = 0.0
+    for i in 1u32..200 {
+        let y = slope(i.to_f32() * 0.005, 1.06)
+        assert y > last
+        last = y
+    }
+}
+
+/// A ball on a floor under one lamp.
+priv fn still_life(mut w: World) -> Stage {
+    let grey = w.paint(dye(0.6, 0.6, 0.6, 0.6))
+    let red = w.paint(dye(0.7, 0.1, 0.08, 0.3))
+    let m = Mesh.new()
+    m.rbox(move_by(0.0, -0.05, 0.0), 3.0, 0.05, 3.0, 0.0, grey)
+    m.ball(move_by(0.0, 0.5, 0.0), 0.5, 24, red)
+    let id = w.put(move m)
+    let st = Stage.new(camera(v3(0.0, 0.9, 3.0), v3(0.0, 0.45, 0.0), 40.0))
+    st.insts.push(put(id, xf_id()))
+    st.lights.push(rect_light(v3(0.8, 2.6, 0.8), v3(0.5, 0.0, 0.0), v3(0.0, 0.0, 0.5), g3(14.0), false))
+    face_lights(mut st, sp(0.0))
+    st.seal(w)
+    st
+}
+
+test "a frame is the same every time, whatever the threads do" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new()
+        let st = still_life(mut w)
+        let q = Quality { w: 72, h: 40, spp_min: 4, spp_max: 8, tol: 0.05, denoise: true }
+        let a = develop(expose(w, st, q, 7), grade(), 7, 0)
+        let b = develop(expose(w, st, q, 7), grade(), 7, 0)
+        let sum: u64 = 0
+        for i in 0..a.len() {
+            assert a[i] == b[i]
+            sum += a[i].to_u64()
+        }
+        // and there is a picture in it
+        assert sum / a.len() > 70
+    }
+}

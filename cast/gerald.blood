@@ -1,0 +1,474 @@
+/// Gerald's skin, eyes, hair and rig.
+namespace elevator
+
+/// `scale` 1 is the face, 2 is plain skin (hands).
+priv fn skin(i: Inst, pt: Paint, q: Spot) -> Surf {
+    let r = q.r
+    let s = surf(q.n, pt.base * i.tint, pt.rough)
+    s.sss = 0.0026
+    let blotch = fbm(r * sp(38.0) + g3(2.0), 4)
+    let fine = noise(r * sp(620.0)) * sat(1.3 - q.foot * 900.0)
+    let c = s.base * sp(1.0 + blotch * 0.16 + fine * 0.07)
+    let red = v3(1.10, 0.74, 0.70)
+    let bumpy: f32 = 0.00016
+    if pt.scale < 1.5 {
+        let m = mirror(r)
+        let warm = 0.75 * gauss(len(r - v3(0.0, -0.034, 0.106)), 0.020) + 0.40 * gauss(len(m - v3(0.045, -0.026, 0.066)), 0.024) + 0.65 * smooth(0.074, 0.088, vx(m))
+        c = c * mix3(g3(1.0), red, sat(warm + blotch * 0.3))
+        // tired eyes
+        let qe = m - v3(EYE_X, EYE_Y - 0.006, EYE_Z)
+        c = c * mix3(g3(1.0), v3(0.72, 0.60, 0.62), 0.75 * gauss(len(qe) - 0.0135, 0.0060) * smooth(0.016, -0.002, vy(qe)))
+        // lips
+        let lx = sat(1.0 - sq(vx(r) / 0.0250))
+        let ly = vy(r) + 0.0690
+        let lip = smooth(0.0, 0.25, lx) * (1.0 - smooth(0.0085, 0.0115, fabs(ly) + 0.0045 * (1.0 - lx))) * smooth(0.078, 0.083, vz(r))
+        c = mix3(c, v3(0.34, 0.150, 0.120), 0.65 * lip)
+        // where hair used to be
+        let crown = smooth(0.030, 0.070, vy(r) + 0.25 * fmax(0.0 - vz(r), 0.0) - 0.10 * fmax(vz(r), 0.0))
+        c = c * mix3(g3(1.0), v3(0.90, 0.93, 0.97), crown * (0.65 + 0.35 * noise(r * sp(1500.0))))
+        s.rough = mix(pt.rough, 0.36, crown)
+        s.coat = 0.55 * crown + 0.25 * gauss(len(r - v3(0.0, -0.030, 0.104)), 0.02) + 0.5 * lip
+        s.coat_rough = 0.23
+        // four faint lines of permanent disappointment
+        let fy = (vy(r) - 0.052 - 0.004 * noise(v3(vx(r) * 40.0, vy(r) * 30.0, 1.0)) - 0.9 * sq(vx(r))) / 0.0082
+        let lines = gauss(fract(fy) - 0.5, 0.13) * smooth(-0.6, 0.4, fy) * smooth(4.2, 2.8, fy) * smooth(0.046, 0.026, fabs(vx(r))) * smooth(0.03, 0.05, vz(r))
+        c = c * sp(1.0 - 0.13 * lines)
+        s.n = to_world(i, norm(q.no + v3(0.0, 1.0, 0.0) * sp((fract(fy) - 0.5) * lines * 0.55)))
+    } else {
+        // knuckles and fingertips
+        c = c * mix3(g3(1.0), red, sat(0.35 + blotch * 0.6))
+        s.n = q.n
+    }
+    s.base = c
+    let k = sat(1.4 - q.foot * 1600.0)
+    if k > 0.0 {
+        let nn = bump(q.no, r, 0.00025, bumpy * k) { x => cells(x * sp(820.0)).f1 + 0.6 * noise(x * sp(380.0)) }
+        s.n = norm(s.n + to_world(i, nn) - q.n)
+    }
+    s
+}
+
+priv fn eyeball(i: Inst, pt: Paint, q: Spot) -> Surf {
+    let u = norm(q.r)
+    let a = std.f32.acos(clamp(vz(u), -1.0, 1.0))
+    let phi = std.f32.atan2(vy(u), vx(u))
+    let iris: f32 = 0.485
+    let s = surf(q.n, pt.base, 0.35)
+    s.coat = 1.0
+    s.coat_rough = 0.07
+    let veins = fbm(u * sp(9.0), 4)
+    let white = mix3(v3(0.60, 0.535, 0.475), v3(0.52, 0.27, 0.22), sat(smooth(0.55, 1.35, a) * 0.55 + gauss(veins, 0.03) * 0.30))
+    let fib = noise(v3(phi.cos() * 11.0, phi.sin() * 11.0, a * 7.0)) * 0.5 + noise(v3(phi.cos() * 26.0, phi.sin() * 26.0, a * 12.0)) * 0.4
+    let col = mix3(v3(0.050, 0.023, 0.010), v3(0.100, 0.052, 0.020), sat(0.5 + fib * 1.3)) * sp(1.0 - 0.55 * smooth(0.36, 0.485, a))
+    let pup = 0.185 * i.glow
+    let c = mix3(col, g3(0.002), smooth(pup + 0.022, pup - 0.012, a))
+    s.base = mix3(c, white, smooth(iris - 0.018, iris + 0.040, a))
+    s
+}
+
+/// A strand as a polyline of `n` segments.
+priv fn strand(mut m: Mesh, id: u32, root: simd<f32, 4>, dir: simd<f32, 4>, flow: simd<f32, 4>, length: f32, n: u32, r0: f32, r1: f32, curl: f32) {
+    let p = root
+    let d = norm(dir)
+    let step = length / n.to_f32()
+    let ph = TAU * rnd(id, 41)
+    let hand: f32 = if rnd(id, 42) < 0.5 { 1.0 } else { -1.0 }
+    let side = norm(cross(flow, v3(0.31, 0.17, 0.93)))
+    let up = norm(cross(side, flow))
+    for k in 0..n {
+        let t0 = k.to_f32() / n.to_f32()
+        let t1 = (k + 1).to_f32() / n.to_f32()
+        d = norm(d + flow * sp(0.62))
+        let w = ph + hand * t1 * 5.2
+        let q = p + d * sp(step) + (side * sp(w.cos()) + up * sp(w.sin())) * sp(curl * step)
+        m.segs.push(Seg { a: with_w(p, mix(r0, r1, t0)), b: with_w(q, mix(r0, r1, t1)), root: t0 + 0.5 / n.to_f32(), id })
+        p = q
+    }
+}
+/// Grows the beard off the surface of its mass.
+priv fn grow_beard(skin_mesh: Mesh, head: HeadShape, count: u32) -> Mesh {
+    let cdf = Vec.with_capacity<f32>(skin_mesh.tris.len())
+    let sum: f32 = 0.0
+    for t in skin_mesh.tris {
+        let a = skin_mesh.pos[t.a.to_u64()]
+        sum += len(cross(skin_mesh.pos[t.b.to_u64()] - a, skin_mesh.pos[t.c.to_u64()] - a))
+        cdf.push(sum)
+    }
+    let m = Mesh.new()
+    for i in 0..count {
+        // stratified over the area
+        let x = (i.to_f32() + rnd(i, 1)) / count.to_f32() * sum
+        let lo: u64 = 0
+        let hi: u64 = cdf.len() - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cdf[mid] < x { lo = mid + 1 } else { hi = mid }
+        }
+        let t = skin_mesh.tris[lo]
+        let u = rnd(i, 2).sqrt()
+        let v = rnd(i, 3)
+        let p = skin_mesh.pos[t.a.to_u64()] * sp(1.0 - u) + skin_mesh.pos[t.b.to_u64()] * sp(u * (1.0 - v)) + skin_mesh.pos[t.c.to_u64()] * sp(u * v)
+        let n = skin_mesh.nrm[t.a.to_u64()]
+        if head.dist(p) < 0.0004 { continue }
+        let sx = if vx(p) >= 0.0 { 1.0 } else { -1.0 }
+        let stache = smooth(-0.082, -0.066, vy(p)) * smooth(0.052, 0.040, fabs(vx(p))) * smooth(0.055, 0.070, vz(p))
+        let down = norm(v3(vx(p) * 2.6, -1.0, 0.16 + 1.2 * (vz(p) - 0.05)))
+        let flow = norm(mix3(down, v3(sx * 0.95, -0.50 - 3.0 * fabs(vx(p)), 0.10), stache))
+        let c = p * sp(70.0)
+        flow = norm(flow + v3(noise(c), noise(c + g3(5.2)) * 0.6, noise(c + g3(11.9))) * sp(0.62) + rnd_dir(i, 9) * sp(0.16))
+        let l = mix(0.011, 0.021, rnd(i, 5)) * mix(1.0, 0.62, stache) * (1.0 + 0.35 * smooth(-0.12, -0.17, vy(p))) * mix(0.42, 1.0, smooth(-0.005, -0.050, vy(p)))
+        strand(mut m, i, p - n * sp(0.0045), n * sp(0.55) + flow * sp(0.9), flow, l, 5, 0.000150, 0.000050, 0.30)
+    }
+    m
+}
+/// Marches back along -z until the head is hit.
+priv fn on_face(h: HeadShape, x: f32, y: f32) -> simd<f32, 4> {
+    let p = v3(x, y, 0.13)
+    for _ in 0u32..60 { p = p - v3(0.0, 0.0, 1.0) * sp(h.dist(p) * 0.8) }
+    p
+}
+priv fn grow_brows(h: HeadShape) -> Mesh {
+    let m = Mesh.new()
+    for i in 0u32..2200 {
+        let s: f32 = if i & 1 == 0 { 1.0 } else { -1.0 }
+        let u = rnd(i, 1)
+        let th = 0.0052 * std.f32.pow(sat(1.0 - u), 0.45) * smooth(-0.05, 0.10, u) + 0.0008
+        let x = 0.0115 + 0.0415 * u
+        let y = 0.0138 + 0.0078 * (u * 1.9).sin() - 0.0030 * u * u + th * (rnd(i, 2) - 0.5) * 2.1
+        let p = on_face(h, x * s, y)
+        let n = sdf_normal(h, p, 0.0006)
+        let flow = norm(v3(s * (0.35 + 0.8 * u), mix(0.30, -0.22, smooth(0.0, 0.55, u)), -0.25 * u) + rnd_dir(i, 6) * sp(0.18))
+        strand(mut m, i, p - n * sp(0.0008), n * sp(0.45) + flow, flow, rnd_in(i, 4, 0.0065, 0.0105), 4, 0.000165, 0.000050, 0.10)
+    }
+    m
+}
+priv fn grow_lashes() -> Mesh {
+    let m = Mesh.new()
+    for i in 0u32..260 {
+        let s: f32 = if i & 1 == 0 { 1.0 } else { -1.0 }
+        let low = i % 13 > 8
+        let az = rnd_in(i, 1, -1.05, 1.12)
+        let el = if low { LID_LOW - 0.02 } else { LID_UP + 0.02 }
+        let d = v3(az.sin(), az.cos() * el.sin(), az.cos() * el.cos())
+        let q = v3(vx(d), vy(d) + vx(d) * 0.05, vz(d)) * sp(EYE_R + 0.0014)
+        let p = v3(s * (EYE_X + vx(q)), EYE_Y + vy(q), EYE_Z + vz(q))
+        let out = norm(v3(s * vx(d) * 1.1, if low { -0.5 } else { -0.10 }, vz(d)))
+        let flow = norm(out + v3(0.0, if low { -0.5 } else { 0.62 }, 0.0) + rnd_dir(i, 5) * sp(0.10))
+        strand(mut m, i, p, out, flow, if low { 0.0034 } else { rnd_in(i, 3, 0.0050, 0.0072) }, 4, 0.000120, 0.000035, 0.0)
+    }
+    m
+}
+
+/// Mesh handles plus the state each deformable part was last posed with.
+pub struct Gerald {
+    hair: u32
+    head: u32
+    beard: u32
+    under: u32
+    brows: u32
+    lashes: u32
+    eye: u32
+    jacket: u32
+    shirt: u32
+    sleeve_l: u32
+    sleeve_r: u32
+    leg_l: u32
+    leg_r: u32
+    shoe: u32
+    hips: u32
+    point: u32
+    relax: u32
+    zip: u32
+    brass: u32
+    button: u32
+    rest_beard: Vec<Seg>
+    rest_brows: Vec<Seg>
+    rest_lashes: Vec<Seg>
+    face_key: simd<f32, 4>
+    beard_key: simd<f32, 4>
+}
+
+/// `fine` below 1 sculpts at a coarser resolution, for previews.
+pub fn Gerald.build(mut w: World, fine: f32) -> Gerald needs { std.tasks.Tasks } {
+    let flesh = w.paint(Paint { kind: SKIN, ..dye(0.50, 0.285, 0.190, 0.44) })
+    let hand_flesh = w.paint(Paint { kind: SKIN, scale: 2.0, ..dye(0.50, 0.275, 0.185, 0.46) })
+    let hair = w.paint(Paint { kind: HAIR, ..dye(0.0105, 0.0080, 0.0068, 0.35) })
+    let dark = w.paint(dye(0.0055, 0.0045, 0.0040, 0.95))
+    let eye = w.paint(Paint { kind: EYE, ..dye(0.6, 0.55, 0.5, 0.3) })
+    let olive = w.paint(Paint { kind: CANVAS, base2: v3(0.175, 0.170, 0.092), sheen: 0.16, ..dye(0.098, 0.098, 0.052, 0.80) })
+    let black = w.paint(Paint { kind: KNIT, sheen: 0.12, ..dye(0.0150, 0.0150, 0.0165, 0.85) })
+    let trouser = w.paint(Paint { kind: CANVAS, base2: v3(0.052, 0.052, 0.058), sheen: 0.12, ..dye(0.032, 0.032, 0.036, 0.82) })
+    let leather = w.paint(Paint { kind: LEATHER, coat: 0.35, ..dye(0.016, 0.012, 0.010, 0.42) })
+    let sole = w.paint(dye(0.02, 0.018, 0.016, 0.8))
+    let brass = w.paint(metal(0.52, 0.36, 0.17, 0.30))
+    let teeth = w.paint(metal(0.40, 0.36, 0.28, 0.35))
+
+    let hs = HeadShape { skin: flesh }
+    let head = sculpt(hs, v3(-0.105, -0.250, -0.125), v3(0.105, 0.135, 0.130), 0.00115 / fine)
+    let mass = sculpt(BeardShape { mat: dark, shrink: 0.0 }, v3(-0.100, -0.225, -0.040), v3(0.100, 0.030, 0.125), 0.0022 / fine)
+    let beard = grow_beard(mass, hs, (56000.0 * fine).to_u32())
+    let under = sculpt(BeardShape { mat: dark, shrink: 0.0042 }, v3(-0.100, -0.225, -0.040), v3(0.100, 0.030, 0.125), 0.0026 / fine)
+    let brows = grow_brows(hs)
+    let lashes = grow_lashes()
+    let ball = Mesh.new()
+    ball.ball(xf_id(), EYE_R, 64, eye)
+    let jacket = sculpt(JacketShape { cloth: olive, lining: black }, v3(-0.30, 0.78, -0.22), v3(0.30, 1.56, 0.22), 0.0030 / fine)
+    let shirt = sculpt(ShirtShape { mat: black }, v3(-0.27, 0.77, -0.20), v3(0.27, 1.53, 0.20), 0.0040 / fine)
+    let sl = sculpt(SleeveShape { cloth: olive }, v3(-0.10, -0.58, -0.10), v3(0.10, 0.09, 0.10), 0.0028 / fine)
+    let leg = sculpt(LegShape { cloth: trouser }, v3(-0.13, -0.88, -0.13), v3(0.13, 0.14, 0.13), 0.0036 / fine)
+    let shoe = sculpt(ShoeShape { leather, sole }, v3(-0.07, -0.09, -0.09), v3(0.07, 0.04, 0.22), 0.0024 / fine)
+    let point = sculpt(HandShape { skin: hand_flesh, curl: [0.75f32, 0.05, 0.98, 1.02, 1.05], spread: 0.0 }, v3(-0.07, -0.21, -0.05), v3(0.09, 0.09, 0.09), 0.00105 / fine)
+    let relax = sculpt(HandShape { skin: hand_flesh, curl: [0.25f32, 0.22, 0.30, 0.36, 0.42], spread: 1.0 }, v3(-0.07, -0.21, -0.05), v3(0.09, 0.09, 0.09), 0.00115 / fine)
+    let hips = Mesh.new()
+    hips.rbox(move_by(0.0, 0.93, -0.005), 0.155, 0.12, 0.10, 0.09, trouser)
+
+    let j = JacketShape { cloth: olive, lining: black }
+    // the zip: a tape of metal teeth down each edge of the opening
+    let zip = Mesh.new()
+    for side in 0u32..2 {
+        let s: f32 = if side == 0 { 1.0 } else { -1.0 }
+        for i in 0u32..190 {
+            let y = 0.812 + i.to_f32() * 0.0034
+            let x = (gap(y) - 0.0016) * s
+            let z = march_z(j, x + 0.006 * s, y, 0.22)
+            zip.rbox(move_by(x, y, z - 0.0045), 0.0024, 0.0010, 0.0016, 0.0005, teeth)
+        }
+    }
+    let btn = Mesh.new()
+    btn.lathe(rot_x(PI * 0.5), [P2 { x: 0.0, y: 0.0022 }, P2 { x: 0.0038, y: 0.0022 }, P2 { x: 0.0046, y: 0.0030 }, P2 { x: 0.0060, y: 0.0030 }, P2 { x: 0.0068, y: 0.0018 }, P2 { x: 0.0070, y: -0.002 }], 40, brass)
+
+    let rest_beard = beard.segs.clone()
+    let rest_brows = brows.segs.clone()
+    let rest_lashes = lashes.segs.clone()
+    let sleeve_m = Mesh.new()
+    sleeve_m.add(sl, scale3(-1.0, 1.0, 1.0))
+    let leg_m = Mesh.new()
+    leg_m.add(leg, scale3(-1.0, 1.0, 1.0))
+    Gerald {
+        hair, head: w.put(move head), beard: w.put(move beard), under: w.put(move under), brows: w.put(move brows), lashes: w.put(move lashes), eye: w.put(move ball),
+        jacket: w.put(move jacket), shirt: w.put(move shirt), sleeve_l: w.put(move sl), sleeve_r: w.put(move sleeve_m), leg_l: w.put(move leg), leg_r: w.put(move leg_m),
+        shoe: w.put(move shoe), hips: w.put(move hips), point: w.put(move point), relax: w.put(move relax), zip: w.put(move zip), brass, button: w.put(move btn),
+        rest_beard: move rest_beard, rest_brows: move rest_brows, rest_lashes: move rest_lashes, face_key: sp(-9.0), beard_key: sp(-9.0),
+    }
+}
+/// Front surface of the jacket at (x, y).
+priv fn march_z<S: Sdf>(s: S, x: f32, y: f32, z0: f32) -> f32 {
+    let z = z0
+    for _ in 0u32..80 { z -= s.dist(v3(x, y, z)) * 0.6 }
+    z
+}
+
+/// Everything an animator can ask of him.
+@derive(Copy)
+pub struct Pose {
+    at: Xf
+    /// Turn, nod and tilt of the head.
+    yaw: f32
+    pitch: f32
+    roll: f32
+    /// Direction of the eyes within the head.
+    look_x: f32
+    look_y: f32
+    blink: f32
+    /// Left eyebrow, in metres.
+    brow: f32
+    /// Wrist positions in body space; ignored while the hand is in its pocket.
+    left: simd<f32, 4>
+    right: simd<f32, 4>
+    left_out: f32
+    right_out: f32
+    left_twist: f32
+    right_twist: f32
+    pointing: bool
+    /// Walk cycle phase in turns, and how much of it shows.
+    stride: f32
+    gait: f32
+    /// 0 hangs, 1 floats.
+    lift: f32
+    t: f32
+    shift: simd<f32, 4>
+}
+pub fn Pose.stand(at: Xf, t: f32) -> Pose {
+    Pose {
+        at, yaw: 0.0, pitch: 0.0, roll: 0.0, look_x: 0.0, look_y: 0.0, blink: 0.0, brow: 0.0, left: v3(0.2, 1.0, 0.3), right: v3(-0.2, 1.0, 0.3),
+        left_out: 0.0, right_out: 0.0, left_twist: 0.0, right_twist: 0.0, pointing: false, stride: 0.0, gait: 0.0, lift: 0.0, t, shift: sp(0.0),
+    }
+}
+
+/// How a point of the face moves with a blink and a raised brow.
+priv fn face_move(p: simd<f32, 4>, blink: f32, brow: f32) -> simd<f32, 4> {
+    let s: f32 = if vx(p) >= 0.0 { 1.0 } else { -1.0 }
+    let q = p - v3(EYE_X * s, EYE_Y, EYE_Z)
+    let r = len(q)
+    let out = p
+    if r < 0.030 && blink != 0.0 && vz(q) > -0.002 {
+        let el = std.f32.atan2(vy(q) - fabs(vx(q)) * 0.05, vz(q))
+        let up = smooth(-0.10, LID_UP - 0.04, el) * smooth(1.35, LID_UP + 0.16, el)
+        let lo = smooth(0.0, LID_LOW + 0.02, el) * smooth(-1.2, LID_LOW - 0.1, el)
+        let k = smooth(0.026, 0.0165, r)
+        let a = blink * k * (up * (LID_UP - LID_LOW - 0.075) - lo * 0.06)
+        out = v3(vx(p), EYE_Y + vy(q) * a.cos() - vz(q) * a.sin(), EYE_Z + vz(q) * a.cos() + vy(q) * a.sin())
+    }
+    if brow != 0.0 {
+        let e = p - v3(0.036, 0.020, 0.074)
+        let w = gauss(vx(e), 0.026) * (if vy(e) > 0.0 { gauss(vy(e), 0.030) } else { gauss(vy(e), 0.011) }) * smooth(0.03, 0.06, vz(p))
+        out = out + v3(0.0, brow * w, 0.0 - brow * w * 0.25)
+        // the forehead above it has to go somewhere
+        out = out + v3(0.0, 0.0, brow * 0.30 * gauss(vx(e), 0.022) * gauss(vy(e) - 0.017, 0.004) * smooth(0.03, 0.06, vz(p)))
+    }
+    out
+}
+/// The beard as a pendulum of felt: it hinges at the chin and ripples toward the tip.
+priv fn beard_move(p: simd<f32, 4>, lift: f32, t: f32) -> simd<f32, 4> {
+    let y = vy(p) + 0.070
+    if y >= 0.0 { return p }
+    let w = smooth(0.0, 0.115, 0.0 - y)
+    let a = w * (lift * (0.95 + 0.20 * (t * 15.0 + y * 34.0).sin() + 0.12 * (t * 23.0 - vx(p) * 40.0).sin()) + 0.012 * (t * 2.1).sin())
+    let z = vz(p) - 0.020
+    v3(vx(p) * (1.0 + lift * w * 0.18), vy(p) - y + y * a.cos() + z * a.sin() * 0.6, 0.020 + z * a.cos() - y * a.sin())
+}
+
+priv fn bend_mesh(mut w: World, id: u32, hinge: f32, ang: f32, soft: f32) {
+    let m = w.meshes[id.to_u64()]
+    let n = m.pos.len()
+    let pos: Vec<simd<f32, 4>> = Vec.with_capacity<simd<f32, 4>>(n)
+    let nrm: Vec<simd<f32, 4>> = Vec.with_capacity<simd<f32, 4>>(n)
+    let _ = nrm.len()
+    for i in 0..n {
+        let p = m.rest[i]
+        let y = vy(p) - hinge
+        let a = ang * smooth(soft, 0.0 - soft, y)
+        let c = a.cos()
+        let s = a.sin()
+        pos.push(v3(vx(p), hinge + y * c + vz(p) * s, vz(p) * c - y * s))
+    }
+    let mm = Mesh { pos: move pos, nrm: m.nrm.clone(), rest: m.rest.clone(), tris: m.tris.clone(), segs: [] }
+    mm.renormal()
+    w.blas[id.to_u64()].refit(mm)
+    w.meshes[id.to_u64()] = move mm
+}
+
+@derive(Copy)
+priv struct Limb { x: Xf, bend: f32, hand: Xf }
+/// Two-bone reach from `s` to `t`, elbow toward `pole`.
+priv fn reach(s: simd<f32, 4>, t: simd<f32, 4>, pole: simd<f32, 4>) -> Limb {
+    let v = t - s
+    let d = clamp(len(v), 0.12, (ARM_U + ARM_L) * 0.998)
+    let u = norm(v)
+    let c = clamp((ARM_U * ARM_U + d * d - ARM_L * ARM_L) / (2.0 * ARM_U * d), -1.0, 1.0)
+    let side = norm(pole - u * sp(dot(pole, u)))
+    let e = s + u * sp(c * ARM_U) + side * sp((1.0 - c * c).sqrt() * ARM_U)
+    let wr = s + u * sp(d)
+    let y = norm(s - e)
+    let f = norm(wr - e)
+    let z = norm(f - y * sp(dot(f, y)))
+    let a = std.f32.acos(clamp(0.0 - dot(y, f), -1.0, 1.0))
+    let x = cross(y, z)
+    Limb { x: Xf { x, y, z, t: s }, bend: a, hand: Xf { x, y: sp(0.0) - f, z: norm(z * sp(a.cos()) + y * sp(a.sin())), t: wr } }
+}
+
+pub const HEAD_AT: (f32, f32, f32) = (0.0, 1.700, 0.022)
+
+/// The head's placement in body space.
+pub fn Pose.head(p: Pose) -> Xf {
+    let (hx, hy, hz) = HEAD_AT
+    let r = mul(rot_y(p.yaw), mul(rot_x(p.pitch), rot_z(p.roll)))
+    mul(move_by(hx, hy - 0.10, hz - 0.03), mul(r, mul(move_by(0.0, 0.10, 0.03), scale1(1.15))))
+}
+
+/// Deforms the parts for this frame and adds them to the stage.
+pub fn Gerald.place(mut g: Gerald, mut w: World, mut st: Stage, p: Pose) {
+    let key = v3(p.blink, p.brow, 0.0)
+    if len(key - g.face_key) > 1.0e-7 {
+        g.face_key = key
+        let h = g.head.to_u64()
+        for i in 0..w.meshes[h].pos.len() {
+            let r = w.meshes[h].rest[i]
+            if vz(r) > 0.03 && vy(r) > -0.03 && vy(r) < 0.09 { w.meshes[h].pos[i] = face_move(r, p.blink, p.brow) }
+        }
+        if p.blink != 0.0 || p.brow != 0.0 { w.meshes[h].renormal() }
+        let hm = std.mem.replace(mut w.meshes[h], Mesh.new())
+        w.blas[h].refit(hm)
+        w.meshes[h] = move hm
+        for which in 0u32..2 {
+            let id = (if which == 0 { g.brows } else { g.lashes }).to_u64()
+            for i in 0..w.meshes[id].segs.len() {
+                let s = if which == 0 { g.rest_brows[i] } else { g.rest_lashes[i] }
+                w.meshes[id].segs[i] = Seg { a: with_w(face_move(s.a, p.blink, p.brow), vw(s.a)), b: with_w(face_move(s.b, p.blink, p.brow), vw(s.b)), ..s }
+            }
+            let m = std.mem.replace(mut w.meshes[id], Mesh.new())
+            w.blas[id].refit(m)
+            w.meshes[id] = move m
+        }
+    }
+    let bk = v3(p.lift, if p.lift != 0.0 { p.t } else { 0.0 }, 0.0)
+    if len(bk - g.beard_key) > 1.0e-6 {
+        g.beard_key = bk
+        let b = g.beard.to_u64()
+        for i in 0..g.rest_beard.len() {
+            let s = g.rest_beard[i]
+            w.meshes[b].segs[i] = Seg { a: with_w(beard_move(s.a, p.lift, p.t), vw(s.a)), b: with_w(beard_move(s.b, p.lift, p.t), vw(s.b)), ..s }
+        }
+        let u = g.under.to_u64()
+        for i in 0..w.meshes[u].pos.len() { w.meshes[u].pos[i] = beard_move(w.meshes[u].rest[i], p.lift, p.t) }
+        for id in [b, u] {
+            let m = std.mem.replace(mut w.meshes[id], Mesh.new())
+            w.blas[id].refit(m)
+            w.meshes[id] = move m
+        }
+    }
+
+    let ph = p.stride * TAU
+    let bob = p.gait * 0.016 * (2.0 * ph).cos()
+    let breathe = 0.0016 * (p.t * 1.5).sin()
+    let root = mul(p.at, mul(move_by(p.gait * 0.012 * ph.sin(), bob, 0.0), mul(rot_x(p.gait * 0.035), rot_y(p.gait * 0.05 * ph.sin()))))
+    let chest = mul(root, move_by(0.0, breathe, 0.0))
+    let hx = mul(chest, p.head())
+    for id in [g.head, g.under] { st.insts.push(put(id, hx)) }
+    for id in [g.beard, g.brows, g.lashes] { st.insts.push(Inst { mat: g.hair, ..put(id, hx) }) }
+    for k in 0u32..2 {
+        let s: f32 = if k == 0 { 1.0 } else { -1.0 }
+        st.insts.push(put(g.eye, mul(hx, mul(move_by(EYE_X * s, EYE_Y, EYE_Z), mul(rot_y(p.look_x - s * 0.02), rot_x(0.0 - p.look_y))))))
+    }
+    st.insts.push(put(g.jacket, chest))
+    st.insts.push(put(g.shirt, chest))
+    st.insts.push(put(g.zip, chest))
+    st.insts.push(put(g.hips, root))
+    let j = JacketShape { cloth: 0, lining: 0 }
+    for k in 0u32..2 {
+        let s: f32 = if k == 0 { 1.0 } else { -1.0 }
+        let bz = march_z(j, 0.121 * s, 1.260, 0.22)
+        st.insts.push(put(g.button, mul(chest, mul(move_by(0.121 * s, 1.260, bz), mul(rot_y(0.30 * s), rot_x(-0.10))))))
+        // arms
+        let out = if k == 0 { p.left_out } else { p.right_out }
+        let sway = p.gait * 0.012 * (ph + (if k == 0 { 0.0 } else { PI })).sin()
+        let pocket = v3(0.186 * s, 0.950, 0.088 + sway)
+        let free = if k == 0 { p.left } else { p.right }
+        // leave the pocket upwards before going anywhere else
+        let via = v3(0.235 * s, 1.06, 0.13)
+        let o1 = smooth(0.0, 0.45, out)
+        let o2 = smooth(0.25, 1.0, out)
+        let target = mix3(mix3(pocket, via, o1), free, o2)
+        let pole = mix3(v3(s, -0.05, -0.95), v3(0.62 * s, -0.85, -0.35), o2)
+        let l = reach(v3(0.203 * s, 1.402, -0.018), target, pole)
+        let id = if k == 0 { g.sleeve_l } else { g.sleeve_r }
+        bend_mesh(mut w, id, 0.0 - ARM_U, l.bend, 0.075)
+        st.insts.push(put(id, mul(chest, l.x)))
+        if out > 0.02 {
+            let tw = if k == 0 { p.left_twist } else { p.right_twist }
+            let hand = mul(l.hand, mul(rot_y(tw), scale3(0.0 - s, 1.0, 1.0)))
+            st.insts.push(put(if p.pointing { g.point } else { g.relax }, mul(chest, hand)))
+        }
+        // legs
+        let lp = ph + (if k == 0 { 0.0 } else { PI })
+        let hip = p.gait * 0.44 * lp.sin()
+        let knee = 0.05 + p.gait * (0.10 + 0.95 * sq(fmax(0.0, (lp + 1.05).cos())))
+        let lid = if k == 0 { g.leg_l } else { g.leg_r }
+        bend_mesh(mut w, lid, 0.0 - LEG_U, 0.0 - knee, 0.09)
+        let lx = mul(root, mul(move_by(0.092 * s, 0.932, -0.004), rot_x(0.0 - hip)))
+        st.insts.push(put(lid, lx))
+        let ankle = mul(lx, mul(move_by(0.0, 0.0 - LEG_U, 0.0), mul(rot_x(knee), move_by(0.0, 0.0 - LEG_L, 0.0))))
+        let toe = p.gait * (0.35 * fmax(0.0, (lp + 0.6).cos()) - 0.12)
+        st.insts.push(put(g.shoe, mul(ankle, mul(rot_x(hip - knee + toe), mul(rot_y(0.10 * s), move_by(0.0, 0.004, 0.012))))))
+    }
+}

@@ -1,0 +1,177 @@
+/// Sculpting with signed distance fields, and turning the fields into meshes with
+/// block-sparse surface nets.
+namespace elevator
+
+pub trait Sdf {
+    /// Signed distance, positive outside. May be a slight overestimate or underestimate.
+    fn dist(s: Self, p: simd<f32, 4>) -> f32;
+    /// The material at a surface point.
+    fn mat(s: Self, p: simd<f32, 4>) -> u32;
+}
+
+@inline(always) pub fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = fmax(k - fabs(a - b), 0.0) / k
+    fmin(a, b) - h * h * k * 0.25
+}
+@inline(always) pub fn smax(a: f32, b: f32, k: f32) -> f32 { 0.0 - smin(0.0 - a, 0.0 - b, k) }
+@inline pub fn sd_ball(p: simd<f32, 4>, c: simd<f32, 4>, r: f32) -> f32 { len(p - c) - r }
+/// An ellipsoid with radii `r`.
+@inline pub fn sd_egg(p: simd<f32, 4>, c: simd<f32, 4>, r: simd<f32, 4>) -> f32 {
+    let q = p - c
+    let u = v3(vx(q) / vx(r), vy(q) / vy(r), vz(q) / vz(r))
+    let w = v3(vx(u) / vx(r), vy(u) / vy(r), vz(u) / vz(r))
+    let k0 = len(u)
+    let k1 = len(w)
+    if k1 < 1.0e-9 { return 0.0 - fmin(vx(r), fmin(vy(r), vz(r))) }
+    k0 * (k0 - 1.0) / k1
+}
+@inline pub fn sd_box(p: simd<f32, 4>, c: simd<f32, 4>, h: simd<f32, 4>, r: f32) -> f32 {
+    let q = vabs(p - c) - h + g3(r)
+    len(vmax(q, sp(0.0))) + fmin(hmax(q), 0.0) - r
+}
+/// A capsule whose radius goes from `ra` to `rb`.
+@inline pub fn sd_cap(p: simd<f32, 4>, a: simd<f32, 4>, b: simd<f32, 4>, ra: f32, rb: f32) -> f32 {
+    let ab = b - a
+    let t = sat(dot(p - a, ab) / dot(ab, ab))
+    len(p - a - ab * sp(t)) - mix(ra, rb, t)
+}
+/// A torus in the plane with unit normal `n`.
+@inline pub fn sd_ring(p: simd<f32, 4>, c: simd<f32, 4>, n: simd<f32, 4>, big: f32, small: f32) -> f32 {
+    let q = p - c
+    let h = dot(q, n)
+    let r = fmax(dot(q, q) - h * h, 0.0).sqrt() - big
+    (r * r + h * h).sqrt() - small
+}
+
+const BL: u64 = 12
+
+priv struct Block { bx: u64, by: u64, bz: u64, vals: Vec<f32>, ids: Vec<u32>, pos: Vec<simd<f32, 4>>, nrm: Vec<simd<f32, 4>> }
+
+/// The gradient of the field, normalised.
+pub fn sdf_normal<S: Sdf>(s: S, p: simd<f32, 4>, e: f32) -> simd<f32, 4> {
+    let a = v3(e, 0.0 - e, 0.0 - e)
+    let b = v3(0.0 - e, 0.0 - e, e)
+    let c = v3(0.0 - e, e, 0.0 - e)
+    let d = v3(e, e, e)
+    norm(a * sp(s.dist(p + a)) + b * sp(s.dist(p + b)) + c * sp(s.dist(p + c)) + d * sp(s.dist(p + d)))
+}
+
+priv fn work_block<S: Sdf>(s: S, lo: simd<f32, 4>, h: f32, bx: u64, by: u64, bz: u64) -> Option<Block> {
+    let span = BL.to_f32() * h
+    let c = lo + v3((bx.to_f32() + 0.5) * span, (by.to_f32() + 0.5) * span, (bz.to_f32() + 0.5) * span)
+    if fabs(s.dist(c)) > span * 1.35 { return .None }
+    let n = BL + 1
+    let vals = Vec.with_capacity<f32>(n * n * n)
+    let org = lo + v3(bx.to_f32() * span, by.to_f32() * span, bz.to_f32() * span)
+    let pos_n: u64 = 0
+    for i in 0..n {
+        for j in 0..n {
+            for k in 0..n {
+                let d = s.dist(org + v3(i.to_f32() * h, j.to_f32() * h, k.to_f32() * h))
+                if d > 0.0 { pos_n += 1 }
+                vals.push(d)
+            }
+        }
+    }
+    if pos_n == 0 || pos_n == n * n * n { return .None }
+    let ids = Vec.with_capacity<u32>(BL * BL * BL)
+    let pos: Vec<simd<f32, 4>> = []
+    let nrm: Vec<simd<f32, 4>> = []
+    for i in 0..BL {
+        for j in 0..BL {
+            for k in 0..BL {
+                let at = (i * n + j) * n + k
+                let sum = sp(0.0)
+                let cnt: f32 = 0.0
+                // the twelve edges of the cell
+                for e in 0u64..12 {
+                    let (a, b) = EDGES[e]
+                    let da = vals[at + ((a >> 2) & 1) * n * n + ((a >> 1) & 1) * n + (a & 1)]
+                    let db = vals[at + ((b >> 2) & 1) * n * n + ((b >> 1) & 1) * n + (b & 1)]
+                    if (da > 0.0) != (db > 0.0) {
+                        let t = da / (da - db)
+                        let pa = v3(((a >> 2) & 1).to_f32(), ((a >> 1) & 1).to_f32(), (a & 1).to_f32())
+                        let pb = v3(((b >> 2) & 1).to_f32(), ((b >> 1) & 1).to_f32(), (b & 1).to_f32())
+                        sum = sum + mix3(pa, pb, t)
+                        cnt += 1.0
+                    }
+                }
+                if cnt == 0.0 {
+                    ids.push(std.u32.MAX)
+                } else {
+                    let p = org + (v3(i.to_f32(), j.to_f32(), k.to_f32()) + sum * sp(1.0 / cnt)) * sp(h)
+                    let nn = sdf_normal(s, p, h * 0.35)
+                    let q = p - nn * sp(clamp(s.dist(p), 0.0 - h * 0.4, h * 0.4))
+                    ids.push(pos.len().to_u32())
+                    pos.push(q)
+                    nrm.push(nn)
+                }
+            }
+        }
+    }
+    .Some(Block { bx, by, bz, vals: move vals, ids: move ids, pos: move pos, nrm: move nrm })
+}
+const EDGES: [(u64, u64); 12] = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
+
+/// Meshes the zero set of `s` inside the box `[lo, hi]` with cells of size `h`.
+pub fn sculpt<S: Sdf + std.Shareable>(s: S, lo: simd<f32, 4>, hi: simd<f32, 4>, h: f32) -> Mesh needs { std.tasks.Tasks } {
+    let span = BL.to_f32() * h
+    let ext = (hi - lo) / sp(span)
+    let nx = std.f32.ceil(vx(ext)).to_u64()
+    let ny = std.f32.ceil(vy(ext)).to_u64()
+    let nz = std.f32.ceil(vz(ext)).to_u64()
+    let work: Vec<u64> = Vec.with_capacity<u64>(nx * ny * nz)
+    for i in 0..nx * ny * nz { work.push(i) }
+    let blocks = std.tasks.par_map_dynamic<u64, Option<Block>>(work, 4, { i: u64 => work_block(s, lo, h, i / (ny * nz), (i / nz) % ny, i % nz) })
+    let m = Mesh.new()
+    let base: Vec<u32> = Vec.with_capacity<u32>(blocks.len())
+    for b in blocks {
+        base.push(m.pos.len().to_u32())
+        if b is .Some(k) {
+            for i in 0..k.pos.len() {
+                m.pos.push(k.pos[i])
+                m.rest.push(k.pos[i])
+                m.nrm.push(k.nrm[i])
+            }
+        }
+    }
+    let n = BL + 1
+    for bi in 0..blocks.len() {
+        let .Some(b) = blocks[bi] else { continue }
+        for i in 0..BL {
+            for j in 0..BL {
+                for k in 0..BL {
+                    let at = (i * n + j) * n + k
+                    let d0 = b.vals[at] > 0.0
+                    let gi = b.bx * BL + i
+                    let gj = b.by * BL + j
+                    let gk = b.bz * BL + k
+                    if d0 != (b.vals[at + n * n] > 0.0) && gj > 0 && gk > 0 {
+                        net_quad(mut m, s, blocks, base, ny, nz, [(gi, gj - 1, gk - 1), (gi, gj, gk - 1), (gi, gj, gk), (gi, gj - 1, gk)], !d0)
+                    }
+                    if d0 != (b.vals[at + n] > 0.0) && gi > 0 && gk > 0 {
+                        net_quad(mut m, s, blocks, base, ny, nz, [(gi - 1, gj, gk - 1), (gi - 1, gj, gk), (gi, gj, gk), (gi, gj, gk - 1)], !d0)
+                    }
+                    if d0 != (b.vals[at + 1] > 0.0) && gi > 0 && gj > 0 {
+                        net_quad(mut m, s, blocks, base, ny, nz, [(gi - 1, gj - 1, gk), (gi, gj - 1, gk), (gi, gj, gk), (gi - 1, gj, gk)], !d0)
+                    }
+                }
+            }
+        }
+    }
+    m
+}
+priv fn net_quad<S: Sdf>(mut m: Mesh, s: S, blocks: Vec<Option<Block>>, base: Vec<u32>, ny: u64, nz: u64, c: [(u64, u64, u64); 4], flip: bool) {
+    let v: [u32; 4] = [0u32; 4]
+    for q in 0u64..4 {
+        let (i, j, k) = c[q]
+        let bi = ((i / BL) * ny + j / BL) * nz + k / BL
+        let .Some(b) = blocks[bi] else { return }
+        let id = b.ids[((i % BL) * BL + j % BL) * BL + k % BL]
+        if id == std.u32.MAX { return }
+        v[q] = base[bi] + id
+    }
+    let mid = (m.pos[v[0].to_u64()] + m.pos[v[1].to_u64()] + m.pos[v[2].to_u64()] + m.pos[v[3].to_u64()]) * sp(0.25)
+    let mat = s.mat(mid)
+    if flip { m.quad(v[0], v[3], v[2], v[1], mat) } else { m.quad(v[0], v[1], v[2], v[3], mat) }
+}

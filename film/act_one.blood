@@ -1,0 +1,234 @@
+/// Monday: the lobby, the lift, the button.
+namespace elevator
+
+/// Lids closing and opening again around time `at`.
+pub fn blink_at(t: f32, at: f32) -> f32 { smooth(at - 0.07, at, t) * (1.0 - smooth(at + 0.05, at + 0.17, t)) }
+
+priv fn shot_waiting(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    k.lobby.place(w, mut st)
+    let p = Pose.stand(xf_id(), gl)
+    p.blink = blink_at(t, 2.25)
+    k.g.place(mut w, mut st, p)
+    let u = ease(-0.6, 3.6, t)
+    st.cam = dolly(st, t, { x: f32 =>
+        let e = ease(-0.6, 3.6, x)
+        (v3(0.0, mix(1.80, 1.72, e), mix(2.62, 1.14, e)), v3(0.0, mix(1.64, 1.695, e), 0.0))
+    }, mix(52.0, 39.0, u))
+    st.cam.lens = 0.012
+    st.cam.focus = mix(2.55, 1.02, u)
+    // a soft key where the lift's own light would be
+    st.lights.push(rect_light(v3(1.1, 2.5, 2.1), v3(0.5, 0.0, 0.25), v3(0.0, 0.35, 0.3), v3(1.0, 0.90, 0.78) * sp(22.0), false))
+    st.lights.push(rect_light(v3(-1.9, 1.5, 2.0), v3(0.6, 0.0, -0.4), v3(0.0, 0.9, 0.0), v3(1.0, 0.88, 0.74) * sp(5.0), false))
+    face_lights(mut st, v3(0.0, 1.6, 0.0))
+    st.fog = 0.010
+    st.fog_col = v3(1.0, 0.86, 0.7)
+    g.exposure = 1.7
+}
+/// Turns every hidden light toward `p`.
+pub fn face_lights(mut st: Stage, p: simd<f32, 4>) {
+    for l in mut st.lights { if l.kind == RECT && !l.show && dot(p - l.p, l.n) < 0.0 { l.n = sp(0.0) - l.n } }
+}
+priv fn shot_boarding(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    k.lobby.place(w, mut st)
+    let c = CarPose.idle(k.car)
+    c.at = lobby_car()
+    c.door = ease(0.05, 0.75, t)
+    k.car.place(w, mut st, c)
+    k.car.number(w, mut st, 1, mul(move_by(0.0, 2.62, DOOR_Z + 0.12 - 0.119), rot_y(PI)), 0.13, 0.3)
+    let go = ease(0.45, 2.3, t)
+    let p = Pose.stand(move_by(0.0, 0.0, go * 2.6), gl)
+    p.gait = smooth(0.42, 0.75, t) * 0.8
+    p.stride = 0.10 + 2.0 * go
+    k.g.place(mut w, mut st, p)
+    st.cam = dolly(st, t, { x: f32 => (v3(0.0, 1.30, -2.75 + x * 0.16), v3(0.0, 1.34, 2.0)) }, 50.0)
+    st.cam.lens = 0.010
+    st.cam.focus = 3.3
+    st.fog = 0.010
+    st.fog_col = v3(1.0, 0.86, 0.7)
+    g.exposure = 1.9
+}
+/// Car interior with him in it. Answers the pose used, so shots can vary it.
+pub fn inside(mut w: World, mut k: Kit, mut st: Stage, c: CarPose, p: Pose) {
+    k.car.place(w, mut st, c)
+    k.g.place(mut w, mut st, p)
+}
+priv fn shot_panel(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let c = CarPose { front: false, glow: 1.0 + 0.25 * (t * 5.0).sin(), ..CarPose.idle(k.car) }
+    k.car.place(w, mut st, c)
+    let pn = panel_xf()
+    st.lights.push(rect_light(v3(-0.75, 1.55, 0.95), v3(0.10, 0.0, 0.30), v3(0.0, 0.55, 0.0), v3(1.0, 0.92, 0.82) * sp(3.2), false))
+    face_lights(mut st, v3(0.85, 1.3, 0.4))
+    st.cam = dolly(st, t, { x: f32 =>
+        let e = ease(0.15, 1.35, x)
+        (xf_pt(pn, v3(-0.12, mix(0.15, -0.17, e), mix(1.12, 0.84, e))), xf_pt(pn, v3(0.0, mix(0.105, -0.222, e), 0.0)))
+    }, 38.0)
+    st.cam.lens = 0.006
+    // rack from the honest buttons down to the dishonest one
+    st.cam.focus = mix(1.12, 0.835, ease(0.35, 1.1, t))
+    let _ = gl
+    g.exposure = 1.2
+}
+priv fn shot_eyes(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let c = CarPose { front: false, ..CarPose.idle(k.car) }
+    let p = Pose.stand(move_by(0.0, 0.0, -0.10), gl)
+    let a = smooth(0.22, 0.34, t)
+    p.look_x = 0.42 * a
+    p.look_y = -0.20 * a
+    p.yaw = 0.05 * smooth(0.25, 0.8, t)
+    inside(mut w, mut k, mut st, c, p)
+    st.lights.push(rect_light(v3(0.7, 1.45, 1.6), v3(0.4, 0.0, 0.2), v3(0.0, 0.4, 0.0), v3(1.0, 0.9, 0.8) * sp(6.0), false))
+    st.lights.push(rect_light(v3(-0.25, 1.62, 1.1), v3(0.10, 0.0, 0.0), v3(0.0, 0.16, 0.0), v3(1.0, 0.95, 0.9) * sp(7.0), false))
+    face_lights(mut st, v3(0.0, 1.7, 0.0))
+    st.cam = camera(v3(0.02, 1.715, 0.62), v3(0.0, 1.712, 0.0), 26.0)
+    st.cam.lens = 0.004
+    st.cam.focus = 0.62
+    g.exposure = 1.5
+}
+/// Puts the tip of the left index finger on `target` (body space) by nudging the wrist until
+/// the forearm agrees.
+pub fn Pose.point_left(mut p: Pose, target: simd<f32, 4>) {
+    let s = v3(0.203, 1.402, -0.018)
+    let f = norm(target - s)
+    for _ in 0u32..6 {
+        p.left = target - f * sp(0.171)
+        let l = reach(s, p.left, v3(0.62, -0.85, -0.35))
+        f = sp(0.0) - l.hand.y
+    }
+}
+priv fn shot_press(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let push = ease(0.30, 0.44, t) * (1.0 - ease(0.60, 0.74, t))
+    let c = CarPose { front: false, press: push, ..CarPose.idle(k.car) }
+    // he stands closer than in the wide shots; nobody has ever noticed this trick
+    let at = v3(0.27, 0.0, 0.03)
+    let p = Pose.stand(move_to(at), gl)
+    let pn = panel_xf()
+    let tip = xf_pt(pn, v3(0.006, -0.278, 0.046 - 0.011 * push))
+    let away = xf_pt(pn, v3(-0.10, -0.36, 0.26))
+    let near = ease(-0.05, 0.32, t) * (1.0 - ease(0.66, 1.0, t))
+    p.left_out = 1.0
+    p.pointing = true
+    p.left_twist = -1.15
+    p.point_left(mix3(away, tip, near) - at)
+    inside(mut w, mut k, mut st, c, p)
+    let burst = ease(0.36, 0.46, t) * (1.0 - 0.6 * ease(0.46, 1.0, t))
+    st.lights.push(orb_light(xf_pt(pn, v3(0.0, -0.290, 0.075)), 0.012, v3(1.0, 0.06, 0.03) * sp(400.0 * burst + 8.0), false))
+    st.lights.push(rect_light(v3(0.35, 2.0, 1.3), v3(0.35, 0.0, 0.1), v3(0.0, 0.3, 0.1), v3(1.0, 0.9, 0.8) * sp(5.0), false))
+    st.lights.push(rect_light(v3(-0.6, 1.35, 0.95), v3(0.10, 0.0, 0.30), v3(0.0, 0.45, 0.0), v3(1.0, 0.92, 0.82) * sp(3.0), false))
+    face_lights(mut st, v3(0.8, 1.1, 0.4))
+    let jolt = shake(t, 0.004 * gauss(t - 0.46, 0.08), 40.0)
+    st.cam = camera(xf_pt(pn, v3(0.19, -0.13, 0.62)) + jolt, xf_pt(pn, v3(-0.026, -0.238, 0.02)), 45.0)
+    st.cam.lens = 0.004
+    st.cam.focus = 0.645
+    g.exposure = 1.2
+}
+priv fn shot_doors(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    k.lobby.place(w, mut st)
+    let c = CarPose.idle(k.car)
+    c.at = lobby_car()
+    c.door = 1.0 - ease(0.18, 0.70, t)
+    k.car.place(w, mut st, c)
+    k.car.number(w, mut st, 1, mul(move_by(0.0, 2.62, DOOR_Z + 0.12 - 0.119), rot_y(PI)), 0.13, 0.3)
+    let p = Pose.stand(mul(c.at, move_by(0.0, 0.0, -0.10)), gl)
+    p.left_out = 0.7 * (1.0 - ease(0.0, 0.38, t))
+    p.left = v3(0.34, 1.12, 0.30)
+    k.g.place(mut w, mut st, p)
+    st.cam = dolly(st, t, { x: f32 => (v3(0.0, 1.45, 0.55 + 0.10 * x), v3(0.0, 1.45, 4.0)) }, 44.0)
+    st.cam.lens = 0.008
+    st.cam.focus = 2.9
+    st.fog = 0.010
+    st.fog_col = v3(1.0, 0.86, 0.7)
+    st.lights.push(rect_light(v3(0.8, 1.9, 0.9), v3(0.7, 0.0, 0.2), v3(0.0, 0.6, 0.0), v3(1.0, 0.9, 0.78) * sp(2.4), false))
+    face_lights(mut st, v3(0.0, 1.4, 3.4))
+    g.exposure = 1.3
+    // the last three frames are black, as the silence is
+    g.fade = 1.0 - smooth(0.70, 0.79, t)
+}
+
+const OUTAGES: [f32; 3] = [7.0 / 24.0, 18.0 / 24.0, 29.0 / 24.0]
+const FLOORS: [(f32, i64); 12] = [(0.0f32, 1i64), (0.16, 2), (0.34, 3), (0.50, 4), (0.64, 7), (0.76, 19), (0.87, 87), (0.97, 420), (1.07, 1337), (1.18, 65535), (1.30, 2147483647), (1.47, -2147483648)]
+priv fn shot_counter(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let n: i64 = 1
+    let since: f32 = 0.0
+    for f in FLOORS {
+        if t >= f.0 {
+            n = f.1
+            since = t - f.0
+        }
+    }
+    let fear = sq(sat(t / 1.7))
+    let c = CarPose { front: false, floor: n, light: 1.0 - 0.6 * fear * (if noise(v3(t * 21.0, 3.0, 0.0)) > 0.1 { 1.0 } else { 0.0 }), ..CarPose.idle(k.car) }
+    k.car.place(w, mut st, c)
+    let pn = panel_xf()
+    let j0 = shake(t, 0.010 * fear, 26.0)
+    let j1 = shake(t + 0.02, 0.010 * fear, 26.0)
+    let e = ease(0.0, 1.7, t)
+    let p = xf_pt(pn, v3(-0.05, 0.330, mix(0.40, 0.29, e)))
+    let q = xf_pt(pn, v3(0.0, 0.352, 0.0))
+    st.cam = Cam { p0: p + j0, p1: p + j1, q0: q + j0 * sp(0.4), q1: q + j1 * sp(0.4), ..camera(p, q, 40.0) }
+    st.cam.lens = 0.004
+    st.cam.focus = mix(0.40, 0.295, e)
+    let _ = gl
+    st.lights.push(rect_light(v3(-0.7, 1.9, 0.7), v3(0.10, 0.0, 0.30), v3(0.0, 0.30, 0.0), v3(1.0, 0.92, 0.82) * sp(2.0 * c.light), false))
+    face_lights(mut st, v3(0.85, 1.7, 0.4))
+    g.exposure = 1.3 * (1.0 + 0.5 * gauss(since, 0.05))
+    g.bloom = 0.10
+    g.streak = 0.05
+}
+
+priv fn shot_forces(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let load = ease(-0.1, 1.2, t)
+    k.car.warp(mut w, 0.35 * load + 0.25 * ease(0.5, 1.7, t))
+    let fl = noise(v3(t * 17.0, 5.0, 0.0)) + 0.6 * noise(v3(t * 41.0, 8.0, 0.0))
+    // the lights cut out for a frame at a time, never more than three times in one second: any
+    // more is dangerous to people with photosensitive epilepsy
+    let dark = false
+    for cut in OUTAGES { if t >= cut - 0.001 && t < cut + 1.0 / FPS - 0.001 { dark = true } }
+    let c = CarPose { front: false, walls: k.car.bent, extinguisher: false, light: if dark { 0.08 } else { 0.72 + 0.25 * fl }, floor: -2147483648, ..CarPose.idle(k.car) }
+    let p = Pose.stand(move_by(0.0, 0.0, -0.10), gl)
+    p.lift = 0.85 * ease(0.0, 0.55, t)
+    p.blink = blink_at(t, 1.35)
+    inside(mut w, mut k, mut st, c, p)
+    // one honest screw, up past the lens
+    let h = 0.5 / FPS
+    st.insts.push(put_moving(k.car.screw, screw_at(t), screw_at(t + h)))
+    let (bx, by, bz) = EXT_AT
+    st.insts.push(put(k.car.bracket, mul(move_by(bx, by, bz), rot_y(PI * 0.5))))
+    st.insts.push(put_moving(k.car.extinguisher, ext_at(t), ext_at(t + h)))
+    for i in 0u32..70 {
+        // sparks from the torn bracket and the ceiling joints
+        let born = 0.62 + 0.9 * rnd(i, 1) * rnd(i, 2)
+        let age = t - born
+        if age < 0.0 || age > 0.55 { continue }
+        let src = if i % 3 == 0 { v3(0.7 * (if i & 1 == 0 { 1.0 } else { -1.0 }), 2.2, -0.6) } else { v3(-0.80, 0.70, 0.30) }
+        let v = rnd_dir(i, 4) * sp(1.6) + v3(0.8, 1.6, 0.3)
+        let a = src + v * sp(age) + v3(0.0, 4.0 * age * age, 0.0)
+        let b = src + v * sp(age + h) + v3(0.0, 4.0 * sq(age + h), 0.0)
+        st.insts.push(Inst { glow: 1.0 - age / 0.55, mask: NO_SHADOW, ..put_moving(k.car.spark, move_to(a), move_to(b)) })
+    }
+    // the failing tubes key him from the left; the counter keeps blinking on his other side
+    let lit = 0.30 + 0.70 * sat(c.light)
+    st.lights.push(rect_light(v3(-0.72, 1.95, 1.05), v3(0.12, 0.0, 0.22), v3(0.0, 0.42, 0.0), v3(1.0, 0.88, 0.74) * sp(15.0 * lit), false))
+    st.lights.push(rect_light(v3(0.74, 1.70, 0.75), v3(0.08, 0.0, -0.20), v3(0.0, 0.30, 0.0), v3(1.0, 0.36, 0.14) * sp(6.5), false))
+    face_lights(mut st, v3(0.0, 1.3, 0.0))
+    let am = 0.010 + 0.022 * load
+    let j0 = shake(t, am, 13.0)
+    let j1 = shake(t + h, am, 13.0)
+    let e = ease(0.0, 1.7, t)
+    let cp = v3(0.0, 1.42, mix(2.05, 1.70, e))
+    let q = v3(0.0, 1.46, 0.0)
+    st.cam = Cam { p0: cp + j0, p1: cp + j1, q0: q + j0 * sp(0.6), q1: q + j1 * sp(0.6), up: norm(v3(vx(j0) * 1.6, 1.0, 0.0)), ..camera(cp, q, 56.0) }
+    st.cam.lens = 0.006
+    st.cam.focus = mix(1.95, 1.62, e)
+    g.exposure = 1.12
+    g.fringe = 0.0025
+}
+priv fn screw_at(t: f32) -> Xf { mul(move_by(0.33 - 0.09 * t, 1.04 + 0.34 * t + 0.10 * t * t, 0.52), mul(rot_z(0.7 + t * 1.7), mul(rot_x(t * 3.1), scale1(2.6)))) }
+priv fn ext_at(t: f32) -> Xf {
+    let (x, y, z) = EXT_AT
+    let rattle = smooth(0.15, 0.6, t) * (1.0 - smooth(0.62, 0.64, t))
+    let f = fmax(t - 0.62, 0.0)
+    let j = shake(t, 0.018 * rattle, 45.0)
+    let p = v3(x + 0.55 * f, y + 0.35 * f + 3.6 * f * f, z + 0.10 * f) + j
+    let mid = v3(0.0, 0.21, 0.0)
+    mul(move_to(p + mid), mul(rot_z(-3.8 * f), mul(rot_x(2.2 * f), mul(rot_y(PI * 0.5), move_to(sp(0.0) - mid)))))
+}

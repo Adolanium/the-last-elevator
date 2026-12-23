@@ -1,0 +1,578 @@
+/// The film plane: adaptive sampling, an edge-aware wavelet denoiser, and the grade.
+namespace elevator
+
+@derive(Copy)
+pub struct Px {
+    /// Diffuse illumination; lane 3 is the variance of its mean.
+    d: simd<f32, 4>
+    /// Glossy light; lane 3 likewise.
+    s: simd<f32, 4>
+    e: simd<f32, 4>
+    /// Albedo; lane 3 is the share of the pixel covered by hair.
+    a: simd<f32, 4>
+    n: simd<f32, 4>
+    g: simd<f32, 4>
+    pos: simd<f32, 4>
+    /// What the outline of a sharp thing is multiplied by, so that it blends as the eye sees it.
+    rim: simd<f32, 4>
+}
+priv fn px0() -> Px { Px { d: sp(0.0), s: sp(0.0), e: sp(0.0), a: sp(0.0), n: sp(0.0), g: sp(0.0), pos: sp(0.0), rim: sp(1.0) } }
+
+@derive(Copy)
+pub struct Quality {
+    w: u32
+    h: u32
+    spp_min: u32
+    spp_max: u32
+    tol: f32
+    denoise: bool
+    /// The exposure the plate will be developed with.
+    key: f32 = 1.5
+}
+
+@inline(always) priv fn squash(x: f32) -> f32 { x / (1.0 + x) }
+
+/// A camera ray through image position (x, y) in pixels.
+pub fn cam_ray(c: Cam, w: u32, h: u32, x: f32, y: f32, time: f32, lens: P2) -> (simd<f32, 4>, simd<f32, 4>) {
+    let p = mix3(c.p0, c.p1, time)
+    let q = mix3(c.q0, c.q1, time)
+    let z = norm(q - p)
+    let r = norm(cross(z, c.up))
+    let u = cross(r, z)
+    let sx = (2.0 * x / w.to_f32() - 1.0) * c.zoom
+    let sy = (1.0 - 2.0 * y / h.to_f32()) * c.zoom * h.to_f32() / w.to_f32()
+    let d = z + r * sp(sx) + u * sp(sy)
+    if c.lens <= 0.0 { return (p, norm(d)) }
+    let f = p + d * sp(c.focus)
+    let k = disk(lens)
+    let o = p + r * sp(k.x * c.lens) + u * sp(k.y * c.lens)
+    (o, norm(f - o))
+}
+
+/// Bends a camera ray around the stage's black hole: the thin lens equation, plus a twist from
+/// the hole's spin. The flag is false inside the shadow.
+priv fn lensed(st: Stage, d: simd<f32, 4>) -> (simd<f32, 4>, bool) {
+    let c = clamp(dot(d, st.hole), -1.0, 1.0)
+    let side = d - st.hole * sp(c)
+    let s = len(side)
+    if s < 1.0e-6 { return (d, false) }
+    let th = std.f32.atan2(s, c)
+    if th < st.hole_s { return (d, false) }
+    let e = side * sp(1.0 / s)
+    if st.hole_w != 0.0 { e = spin(e, st.hole, st.hole_w * st.hole_e / th) }
+    let b = th - st.hole_e * st.hole_e / th
+    (norm(st.hole * sp(b.cos()) + e * sp(b.sin())), true)
+}
+
+priv fn expose_px(w: World, st: Stage, sc: Scout, q: Quality, x: u32, y: u32, frame: u32) -> Px {
+    let seed = hash3(x, y, frame * 7919 + 13)
+    let a = px0()
+    let lit = sp(0.0)
+    // radius of the smallest circle of confusion in this pixel, in pixels
+    let blur: f32 = 1.0e9
+    let z0: f32 = 1.0e9
+    let z1: f32 = 0.0
+    let toned = sp(0.0)
+    let share: f32 = 0.0
+    let cone = 2.0 * st.cam.zoom / q.w.to_f32()
+    let n: u32 = 0
+    let m1: f32 = 0.0
+    let m2: f32 = 0.0
+    let d1: f32 = 0.0
+    let d2: f32 = 0.0
+    let s1: f32 = 0.0
+    let s2: f32 = 0.0
+    let hair: f32 = 0.0
+    let mode = if x.to_f32() >= st.wipe * q.w.to_f32() { st.view_next } else { st.view_mode }
+    let near = sc.tile((x.to_f32() + 0.5) / q.w.to_f32(), (y.to_f32() + 0.5) / q.h.to_f32())
+    let rest = sc.rest()
+    let dark = Sample { d: sp(0.0), s: sp(0.0), e: sp(0.0), alb: sp(0.0), n: sp(0.0), pos: sp(0.0), g: sp(0.0), hair: 0.0 }
+    let most = umax((q.spp_max.to_f32() * st.effort).to_u64(), 4).to_u32() / 4 * 4
+    let least = umax((q.spp_min.to_f32() * st.effort).to_u64(), 4).to_u32() / 4 * 4
+    while n < most {
+        let rng = Rng { seed, index: n, dim: 0 }
+        let j = rng.pair()
+        let l = rng.pair()
+        let t = rng.one()
+        // a tent filter, one pixel to each side
+        let fx = if j.x < 0.5 { (2.0 * j.x).sqrt() - 1.0 } else { 1.0 - (2.0 - 2.0 * j.x).sqrt() }
+        let fy = if j.y < 0.5 { (2.0 * j.y).sqrt() - 1.0 } else { 1.0 - (2.0 - 2.0 * j.y).sqrt() }
+        let (o, d) = cam_ray(st.cam, q.w, q.h, x.to_f32() + 0.5 + fx * 0.85, y.to_f32() + 0.5 + fy * 0.85, t, l)
+        let shade = true
+        if st.hole_e > 0.0 {
+            let (bent, seen) = lensed(st, d)
+            d = bent
+            shade = seen
+        }
+        let k = if shade { trace(w, st, o, d, t, cone, mode, near, rest, mut rng) } else { dark }
+        a.d = a.d + k.d
+        a.s = a.s + k.s
+        a.e = a.e + k.e
+        lit = lit + k.d * k.alb
+        a.a = a.a + k.alb
+        a.n = a.n + k.n
+        a.g = a.g + k.g
+        a.pos = a.pos + k.pos
+        hair += k.hair
+        let z = fmax(len(k.pos - o), 1.0e-3)
+        if !k.pane {
+            z0 = fmin(z0, z)
+            z1 = fmax(z1, z)
+            blur = fmin(blur, st.cam.lens * fabs(1.0 / z - 1.0 / st.cam.focus) / cone)
+        }
+        let ld = lum(k.d)
+        let ls = lum(k.s)
+        d1 += ld
+        d2 += ld * ld
+        s1 += ls
+        s2 += ls * ls
+        let whole = k.d * k.alb + k.s + k.e
+        let lt = squash(q.key * lum(whole))
+        toned = toned + whole * sp(1.0 - lt)
+        share += 1.0 - lt
+        m1 += lt
+        m2 += lt * lt
+        n += 1
+        if n >= least && n % 4 == 0 && n < most {
+            let nn = n.to_f32()
+            let mean = m1 / nn
+            let v = fmax(m2 / nn - mean * mean, 0.0) / nn
+            // blurred areas get averaged later and need fewer samples
+            if v.sqrt() < q.tol * (mean + 0.07) * (1.0 + 0.12 * fmin(blur, 12.0)) { break }
+        }
+    }
+    let nn = n.to_f32()
+    let k = sp(1.0 / nn)
+    let vd = fmax(d2 / nn - sq(d1 / nn), 0.0) / nn
+    let vs = fmax(s2 / nn - sq(s1 / nn), 0.0) / nn
+    let al = a.a * k
+    // where two surfaces share a pixel, light times colour is not the product of the averages
+    let am = hmax(al * v4(1.0, 1.0, 1.0, 0.0))
+    let d = if am > 0.004 { mix3(a.d * k, lit * k / (al + v4(0.002, 0.002, 0.002, 1.0)), smooth(0.004, 0.02, am)) } else { a.d * k }
+    // Averaging light before the tone curve lets a bright background eat a dark outline and leaves
+    // it jagged. Where one pixel holds things at different depths, average the toned light instead.
+    let rim = sp(1.0)
+    if z1 > z0 * 1.02 {
+        let raw = lit * k + (a.s + a.e) * k
+        let want = toned * sp(1.0 / fmax(share, 1.0e-6))
+        let edge = smooth(1.02, 1.06, z1 / z0) * (1.0 - smooth(0.7, 1.6, if st.cam.lens > 0.0 { blur } else { 0.0 }))
+        rim = mix3(sp(1.0), vmin((want + sp(1.0e-5)) / (raw + sp(1.0e-5)), sp(1.0)), edge)
+    }
+    Px { rim, d: with_w(d, vd * sq((lum(d) + 1.0e-5) / (d1 / nn + 1.0e-5))), s: with_w(a.s * k, vs), e: with_w(a.e * k, if st.cam.lens > 0.0 { blur } else { 0.0 }), a: with_w(al, hair / nn), n: a.n * k, g: a.g * k, pos: a.pos * k }
+}
+@inline(always) pub fn with_w(a: simd<f32, 4>, w: f32) -> simd<f32, 4> { v4(vx(a), vy(a), vz(a), w) }
+
+pub struct Plate { w: u32, h: u32, px: Vec<simd<f32, 4>> }
+
+pub fn Plate.new(w: u32, h: u32) -> Plate {
+    let p = Vec.with_capacity<simd<f32, 4>>((w * h).to_u64())
+    for _ in 0..w * h { p.push(sp(0.0)) }
+    Plate { w, h, px: move p }
+}
+
+/// Renders the stage to a linear HDR image.
+pub fn expose(w: World, st: Stage, q: Quality, frame: u32) -> Plate needs { std.tasks.Tasks } {
+    let n = (q.w * q.h).to_u64()
+    let buf = Vec.with_capacity<Px>(n)
+    for _ in 0..n { buf.push(px0()) }
+    let sc = scout(w, st, q.w, q.h, frame)
+    std.tasks.par_for_chunks_mut<Px>(mut buf.items.view_of_mut(), q.w.to_u64(), { y: u64, mut row: [Px] =>
+        for x in 0..row.len() { row[x] = expose_px(w, st, sc, q, x.to_u32(), y.to_u32(), frame) }
+    })
+    if q.denoise {
+        calm(mut buf, q)
+        for i in 0u32..5 { smooth_pass(mut buf, q, 1 << i, i, st.cam) }
+    }
+    let out = Plate.new(q.w, q.h)
+    std.tasks.par_for_chunks_mut<simd<f32, 4>>(mut out.px.items.view_of_mut(), q.w.to_u64(), { y: u64, mut row: [simd<f32, 4>] =>
+        for x in 0..row.len() {
+            let p = buf[y * q.w.to_u64() + x]
+            row[x] = with_w((p.d * p.a + p.s + p.e) * p.rim, vw(p.e))
+        }
+    })
+    if q.denoise && st.cam.lens > 0.0 { for i in 0u32..3 { soften(mut out, i) } }
+    out
+}
+/// Out-of-focus areas are smooth by nature, so what grain is left there can be averaged away:
+/// every pixel is blurred by a part of its own circle of confusion, among equally blurred ones.
+priv fn soften(mut p: Plate, pass: u32) needs { std.tasks.Tasks } {
+    let src = p.px.clone()
+    let w = p.w.to_i32()
+    let h = p.h.to_i32()
+    std.tasks.par_for_chunks_mut<simd<f32, 4>>(mut p.px.items.view_of_mut(), p.w.to_u64(), { yy: u64, mut row: [simd<f32, 4>] =>
+        for xx in 0..row.len() {
+            let c = src[yy * row.len() + xx]
+            let r = fmin(vw(c) * (if pass == 0 { 0.55 } else if pass == 1 { 0.32 } else { 0.15 }), 15.0)
+            if r < 0.6 { continue }
+            let sum = sp(0.0)
+            let k: f32 = 0.0
+            for j in 0i32..7 {
+                for i in 0i32..7 {
+                    let u = (i - 3).to_f32() / 3.0
+                    let v = (j - 3).to_f32() / 3.0
+                    let ax = xx.to_i32() + (u * r + 64.5).to_i32() - 64
+                    let ay = yy.to_i32() + (v * r + 64.5).to_i32() - 64
+                    if ax < 0 || ay < 0 || ax >= w || ay >= h { continue }
+                    let q = src[(ay * w + ax).to_u64()]
+                    let m = (0.0 - (u * u + v * v) * 1.8).exp() * smooth(0.25, 0.75, vw(q) / vw(c))
+                    sum = sum + q * sp(m)
+                    k += m
+                }
+            }
+            row[xx] = with_w(sum * sp(1.0 / fmax(k, 1.0e-6)), vw(c))
+        }
+    })
+}
+
+/// Spreads the light of lone sparks over their neighbours, so that rare bright samples soften
+/// into the average they stand for instead of being thrown away.
+priv fn calm(mut buf: Vec<Px>, q: Quality) needs { std.tasks.Tasks } {
+    let w = q.w.to_i32()
+    let h = q.h.to_i32()
+    let src = buf.clone()
+    // the brightest each pixel may be: a multiple of the mean around it (diffuse, glossy)
+    let lim = Vec.with_capacity<P2>(src.len())
+    for _ in 0..src.len() { lim.push(P2 { x: 0.0, y: 0.0 }) }
+    std.tasks.par_for_chunks_mut<P2>(mut lim.items.view_of_mut(), q.w.to_u64(), { yy: u64, mut row: [P2] =>
+        let y = yy.to_i32()
+        for xx in 0..row.len() {
+            let x = xx.to_i32()
+            let d: f32 = 0.0
+            let s: f32 = 0.0
+            let k: f32 = 0.0
+            for j in 0i32..5 {
+                for i in 0i32..5 {
+                    let ax = x + i - 2
+                    let ay = y + j - 2
+                    if (i == 2 && j == 2) || ax < 0 || ay < 0 || ax >= w || ay >= h { continue }
+                    let p = src[(ay * w + ax).to_u64()]
+                    d += lum(p.d)
+                    s += lum(p.s)
+                    k += 1.0
+                }
+            }
+            row[xx] = P2 { x: 2.2 * d / k + 0.002, y: 2.2 * s / k + 0.002 }
+        }
+    })
+    std.tasks.par_for_chunks_mut<Px>(mut buf.items.view_of_mut(), q.w.to_u64(), { yy: u64, mut row: [Px] =>
+        let y = yy.to_i32()
+        for xx in 0..row.len() {
+            let x = xx.to_i32()
+            let me = yy * row.len() + xx
+            let c = src[me]
+            let kd = fmin(1.0, lim[me].x / fmax(lum(c.d), 1.0e-6))
+            let ks = fmin(1.0, lim[me].y / fmax(lum(c.s), 1.0e-6))
+            c.d = c.d * v4(kd, kd, kd, kd * kd)
+            c.s = c.s * v4(ks, ks, ks, ks * ks)
+            for j in 0i32..5 {
+                for i in 0i32..5 {
+                    let ax = x + i - 2
+                    let ay = y + j - 2
+                    if (i == 2 && j == 2) || ax < 0 || ay < 0 || ax >= w || ay >= h { continue }
+                    let at = (ay * w + ax).to_u64()
+                    let p = src[at]
+                    let ld = lum(p.d)
+                    let ls = lum(p.s)
+                    let ed = ld - lim[at].x
+                    let es = ls - lim[at].y
+                    if (ed <= 0.0 && es <= 0.0) || dot(p.n, c.n) < 0.80 * dot(c.n, c.n) { continue }
+                    if ed > 0.0 { c.d = c.d + p.d * v4(1.0, 1.0, 1.0, 0.0) * sp(fmin(ed, lim[at].x * 12.0) / (ld * 24.0)) }
+                    if es > 0.0 { c.s = c.s + p.s * v4(1.0, 1.0, 1.0, 0.0) * sp(fmin(es, lim[at].y * 12.0) / (ls * 24.0)) }
+                }
+            }
+            row[xx] = c
+        }
+    })
+}
+
+/// Brightness and variance of both layers, averaged over a small patch of the same surface.
+/// Comparing these rather than single pixels keeps the filter from favouring dark samples.
+priv fn guide(buf: Vec<Px>, q: Quality, r: i32) -> Vec<simd<f32, 4>> needs { std.tasks.Tasks } {
+    let w = q.w.to_i32()
+    let h = q.h.to_i32()
+    let out = Vec.with_capacity<simd<f32, 4>>(buf.len())
+    for _ in 0..buf.len() { out.push(sp(0.0)) }
+    std.tasks.par_for_chunks_mut<simd<f32, 4>>(mut out.items.view_of_mut(), q.w.to_u64(), { yy: u64, mut row: [simd<f32, 4>] =>
+        let y = yy.to_i32()
+        for xx in 0..row.len() {
+            let x = xx.to_i32()
+            let c = buf[yy * row.len() + xx]
+            let nn = fmax(dot(c.n, c.n), 1.0e-4)
+            let a = v4(lum(c.d), lum(c.s), vw(c.d), vw(c.s))
+            let k = sp(1.0)
+            for j in 0 - r..r + 1 {
+                for i in 0 - r..r + 1 {
+                    let ax = x + i
+                    let ay = y + j
+                    if (i == 0 && j == 0) || ax < 0 || ay < 0 || ax >= w || ay >= h { continue }
+                    let p = buf[(ay * w + ax).to_u64()]
+                    let cn = dot(p.n, c.n) / nn
+                    if cn < 0.90 { continue }
+                    let dg = p.g - c.g
+                    let kg = (0.0 - dot(dg, dg) * 14.0).exp()
+                    let t = v4(1.0, kg, 1.0, 1.0)
+                    a = a + v4(lum(p.d), lum(p.s), vw(p.d), vw(p.s)) * t
+                    k = k + t
+                }
+            }
+            row[xx] = a / k
+        }
+    })
+    out
+}
+
+/// One a-trous pass. Neighbours count when they lie on the same surface, face the same way and
+/// differ by no more than the noise explains.
+priv fn smooth_pass(mut buf: Vec<Px>, q: Quality, step: u32, pass: u32, cam: Cam) needs { std.tasks.Tasks } {
+    let w = q.w.to_i32()
+    let h = q.h.to_i32()
+    let src = buf.clone()
+    let gd = guide(src, q, if pass == 0 { 3 } else { 1 })
+    // averaging the patch has already taken this much off the noise
+    let less: f32 = if pass == 0 { 0.32 } else { 0.8 }
+    let cone = 2.0 * cam.zoom / q.w.to_f32()
+    std.tasks.par_for_chunks_mut<Px>(mut buf.items.view_of_mut(), q.w.to_u64(), { yy: u64, mut row: [Px] =>
+        let y = yy.to_i32()
+        for xx in 0..row.len() {
+            let x = xx.to_i32()
+            let me = yy * row.len() + xx
+            let c = src[me]
+            let nl = len(c.n)
+            if nl < 0.05 { continue }
+            let gc = gd[me]
+            let keep = 1.0 - 0.75 * vw(c.a)
+            let sd = 1.0 / (3.2 * keep * less * vz(gc).sqrt() + 0.0015)
+            let ss = 1.0 / (2.6 * keep * less * vw(gc).sqrt() + 0.0010)
+            let n = norm(c.n)
+            let dist = len(c.pos - cam.p0)
+            let sz = 1.0 / (dist * cone * step.to_f32() * 2.0 + 1.0e-5)
+            let ad = sp(0.0)
+            let as_ = sp(0.0)
+            let wd: f32 = 0.0
+            let ws: f32 = 0.0
+            for j in 0i32..5 {
+                for i in 0i32..5 {
+                    let ax = x + (i - 2) * step.to_i32()
+                    let ay = y + (j - 2) * step.to_i32()
+                    if ax < 0 || ay < 0 || ax >= w || ay >= h { continue }
+                    let at = (ay * w + ax).to_u64()
+                    let p = src[at]
+                    let k = TAPS[i.to_u64()] * TAPS[j.to_u64()]
+                    let cn = dot(p.n, n) / fmax(nl, 0.05)
+                    if cn < 0.5 { continue }
+                    let c2 = fmin(cn * cn, 1.0)
+                    let c8 = sq(sq(c2))
+                    let plane = fabs(dot(p.pos - c.pos, n)) * sz
+                    let geo = k * sq(c8) * c8 * (0.0 - plane).exp()
+                    if geo < 1.0e-5 { continue }
+                    let gp = gd[at]
+                    let kd = geo * (0.0 - fabs(vx(gp) - vx(gc)) * sd).exp()
+                    let dg = p.g - c.g
+                    let ks = geo * (0.0 - fabs(vy(gp) - vy(gc)) * ss - dot(dg, dg) * 14.0).exp()
+                    ad = ad + p.d * v4(kd, kd, kd, kd * kd)
+                    as_ = as_ + p.s * v4(ks, ks, ks, ks * ks)
+                    wd += kd
+                    ws += ks
+                }
+            }
+            let out = c
+            if wd > 0.0 { out.d = ad * v4(1.0 / wd, 1.0 / wd, 1.0 / wd, 1.0 / (wd * wd)) }
+            if ws > 0.0 { out.s = as_ * v4(1.0 / ws, 1.0 / ws, 1.0 / ws, 1.0 / (ws * ws)) }
+            row[xx] = out
+        }
+    })
+}
+const TAPS: [f32; 5] = [0.0625, 0.25, 0.375, 0.25, 0.0625]
+
+/// How a shot is developed.
+@derive(Copy)
+pub struct Grade {
+    exposure: f32
+    bloom: f32
+    /// Horizontal anamorphic flare from very bright pixels.
+    streak: f32
+    contrast: f32
+    sat: f32
+    tint: simd<f32, 4>
+    lift: simd<f32, 4>
+    vignette: f32
+    fringe: f32
+    grain: f32
+    fade: f32
+}
+pub fn grade() -> Grade {
+    Grade { exposure: 1.5, bloom: 0.06, streak: 0.0, contrast: 1.13, sat: 1.05, tint: g3(1.0), lift: sp(0.0), vignette: 0.35, fringe: 0.0008, grain: 0.022, fade: 1.0 }
+}
+
+@inline(always) priv fn Plate.get(p: Plate, x: i32, y: i32) -> simd<f32, 4> {
+    let i = if x < 0 { 0 } else if x >= p.w.to_i32() { p.w.to_i32() - 1 } else { x }
+    let j = if y < 0 { 0 } else if y >= p.h.to_i32() { p.h.to_i32() - 1 } else { y }
+    p.px[(j * p.w.to_i32() + i).to_u64()]
+}
+/// Bilinear lookup at normalised coordinates.
+pub fn Plate.at(p: Plate, u: f32, v: f32) -> simd<f32, 4> {
+    let x = u * p.w.to_f32() - 0.5
+    let y = v * p.h.to_f32() - 0.5
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let i = fx.to_i32()
+    let j = fy.to_i32()
+    let a = x - fx
+    let b = y - fy
+    mix3(mix3(p.get(i, j), p.get(i + 1, j), a), mix3(p.get(i, j + 1), p.get(i + 1, j + 1), a), b)
+}
+priv fn halve(p: Plate) -> Plate needs { std.tasks.Tasks } {
+    let o = Plate.new((p.w + 1) / 2, (p.h + 1) / 2)
+    let ow = o.w
+    std.tasks.par_for_chunks_mut<simd<f32, 4>>(mut o.px.items.view_of_mut(), ow.to_u64(), { y: u64, mut row: [simd<f32, 4>] =>
+        for x in 0..row.len() {
+            let i = x.to_i32() * 2
+            let j = y.to_i32() * 2
+            // 4x4 tent, soft enough to hide the pyramid
+            let c = sp(0.0)
+            for b in 0i32..4 {
+                for a in 0i32..4 {
+                    let k = (if a == 0 || a == 3 { 1.0 } else { 3.0 }) * (if b == 0 || b == 3 { 1.0 } else { 3.0 }) / 64.0
+                    c = c + p.get(i + a - 1, j + b - 1) * sp(k)
+                }
+            }
+            row[x] = c
+        }
+    })
+    o
+}
+@inline(always) priv fn tone(c: simd<f32, 4>) -> simd<f32, 4> {
+    // the ACES reference and output transforms, fitted by Stephen Hill
+    let r = vx(c)
+    let g = vy(c)
+    let b = vz(c)
+    let i = v3(0.59719 * r + 0.35458 * g + 0.04823 * b, 0.07600 * r + 0.90834 * g + 0.01566 * b, 0.02840 * r + 0.13383 * g + 0.83777 * b)
+    let a = i * (i + g3(0.0245786)) - g3(0.000090537)
+    let d = i * (i * sp(0.983729) + g3(0.4329510)) + v4(0.238081, 0.238081, 0.238081, 1.0)
+    let q = a / d
+    let x = vx(q)
+    let y = vy(q)
+    let z = vz(q)
+    v3(1.60475 * x - 0.53108 * y - 0.07367 * z, 1.10813 * y - 0.10208 * x - 0.00605 * z, 1.07602 * z - 0.00327 * x - 0.07276 * y)
+}
+@inline(always) priv fn srgb(x: f32) -> f32 { if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 } }
+
+/// Contrast around middle grey that bends toward black instead of cutting it off.
+@inline(always) priv fn slope(x: f32, k: f32) -> f32 { if x <= 0.0 { 0.0 } else { 0.18 * std.f32.pow(x * 5.5555556, k) } }
+
+/// Bloom, flare, fringing, vignette, tone curve, colour, grain: linear light to 8-bit RGBA.
+/// `bars` rows of black are added above and below.
+pub fn develop(p: Plate, g: Grade, frame: u32, bars: u32) -> Vec<u8> needs { std.tasks.Tasks } {
+    let pyr: Vec<Plate> = []
+    let cur = halve(p)
+    for _ in 0u32..6 {
+        let nx = halve(cur)
+        pyr.push(move cur)
+        cur = move nx
+    }
+    // streaks: a very wide horizontal blur of the highlights at quarter size
+    let fl = Plate.new(pyr[1].w, pyr[1].h)
+    if g.streak > 0.0 {
+        let s = pyr[1].clone()
+        let fw = fl.w.to_u64()
+        std.tasks.par_for_chunks_mut<simd<f32, 4>>(mut fl.px.items.view_of_mut(), fw, { y: u64, mut row: [simd<f32, 4>] =>
+            let k = std.f32.pow(0.02, 1.0 / (0.30 * row.len().to_f32()))
+            let a = sp(0.0)
+            for x in 0..row.len() {
+                a = a * sp(k) + bright(s.px[y * row.len() + x], g.exposure) * sp(1.0 - k)
+                row[x] = a
+            }
+            a = sp(0.0)
+            for q in 0..row.len() {
+                let x = row.len() - 1 - q
+                a = a * sp(k) + bright(s.px[y * row.len() + x], g.exposure) * sp(1.0 - k)
+                row[x] = row[x] + a
+            }
+        })
+    }
+    let hh = p.h + 2 * bars
+    let out = Vec.with_capacity<u8>((p.w * hh * 4).to_u64())
+    for _ in 0..p.w * hh * 4 { out.push(0) }
+    let asp = p.h.to_f32() / p.w.to_f32()
+    std.tasks.par_for_chunks_mut<u8>(mut out.items.view_of_mut(), (p.w * 4).to_u64(), { yy: u64, mut row: [u8] =>
+        for xx in 0..p.w.to_u64() {
+            row[xx * 4 + 3] = 255
+            if yy < bars.to_u64() || yy >= (p.h + bars).to_u64() { continue }
+            let y = yy - bars.to_u64()
+            let u = (xx.to_f32() + 0.5) / p.w.to_f32()
+            let v = (y.to_f32() + 0.5) / p.h.to_f32()
+            let cx = u - 0.5
+            let cy = (v - 0.5) * asp
+            let r2 = cx * cx + cy * cy
+            let c = p.px[y * p.w.to_u64() + xx] * v4(1.0, 1.0, 1.0, 0.0)
+            if g.fringe > 0.0 {
+                let k = g.fringe * r2 * 4.0
+                let a = p.at(u + cx * k, v + (v - 0.5) * k)
+                let b = p.at(u - cx * k, v - (v - 0.5) * k)
+                c = v3(vx(a), vy(c), vz(b))
+            }
+            let b = sp(0.0)
+            for l in pyr { b = b + l.at(u, v) }
+            c = mix3(c, b * sp(1.0 / 6.0), g.bloom)
+            if g.streak > 0.0 { c = c + fl.at(u, v) * v3(0.35, 0.55, 1.0) * sp(g.streak) }
+            let vg = 1.0 / sq(1.0 + r2 * g.vignette * 2.6)
+            c = c * g.tint * sp(g.exposure * vg * g.fade)
+            c = tone(c * sp(1.25))
+            let l = lum(c)
+            c = g3(l) + (c - g3(l)) * sp(g.sat)
+            c = v3(slope(vx(c), g.contrast), slope(vy(c), g.contrast), slope(vz(c), g.contrast)) + g.lift * sp(1.0 - sat(l * 3.0)) * sp(g.fade)
+            let h = hash3(xx.to_u32(), y.to_u32(), frame)
+            let nz = (unit(h) + unit(hash1(h)) - 1.0) * g.grain * (0.35 + 0.65 * (1.0 - sat(l)))
+            for q in 0u64..3 {
+                let e = srgb(sat(if q == 0 { vx(c) } else if q == 1 { vy(c) } else { vz(c) }))
+                row[xx * 4 + q] = (clamp(e + nz * (0.25 + e), 0.0, 1.0) * 255.0 + 0.5).to_u8()
+            }
+        }
+    })
+    out
+}
+/// Draws the stage's captions over an 8-bit frame, in display space.
+pub fn letter(mut rgba: Vec<u8>, w: World, st: Stage, fw: u32, h: u32, bars: u32) {
+    for c in st.captions {
+        let t = w.tex[c.tex.to_u64()]
+        let th = c.size * h.to_f32()
+        let tw = th * t.aspect
+        let x0 = if c.left { c.x * fw.to_f32() - th * 0.25 } else { c.x * fw.to_f32() - tw * 0.5 }
+        let y0 = c.y * h.to_f32() - th * 0.5 + bars.to_f32()
+        for j in 0..(th + 1.0).to_u32() {
+            for i in 0..((tw + 1.0) * c.show).to_u32() {
+                let px = x0 + i.to_f32()
+                let py = y0 + j.to_f32()
+                if px < 0.0 || py < 0.0 || px >= fw.to_f32() || py >= (h + 2 * bars).to_f32() { continue }
+                let fx = px - std.f32.floor(px)
+                let fy = py - std.f32.floor(py)
+                let d = t.at((i.to_f32() + 0.5 - fx) / tw, 1.0 - (j.to_f32() + 0.5 - fy) / th) * th * 0.5
+                let a = sat(0.5 - d)
+                let sh = if c.shade { 0.60 * (0.0 - fmax(d, 0.0) / (th * 0.075)).exp() * hmax(c.ink) } else { 0.0 }
+                let at = ((py.to_u32() * fw + px.to_u32()) * 4).to_u64()
+                for q in 0u64..3 {
+                    let ink = if q == 0 { vx(c.ink) } else if q == 1 { vy(c.ink) } else { vz(c.ink) }
+                    let v = rgba[at + q].to_f32() * (1.0 - sh)
+                    rgba[at + q] = clamp(v + ink * a * 255.0 - v * a * hmax(c.ink), 0.0, 255.0).to_u8()
+                }
+            }
+        }
+    }
+    if st.bar >= 0.0 && st.captions.len() > 0 {
+        let c = st.captions[0]
+        let x0 = (c.x * fw.to_f32()).to_u32()
+        let y0 = ((c.y + 0.040) * h.to_f32()).to_u32() + bars
+        let wide = (0.22 * fw.to_f32()).to_u32()
+        for j in 0..umax((h / 134).to_u64(), 1).to_u32() {
+            for i in 0..wide {
+                let at = (((y0 + j) * fw + x0 + i) * 4).to_u64()
+                let on = i.to_f32() < st.bar * wide.to_f32()
+                for q in 0u64..3 { rgba[at + q] = if on { 255 } else { rgba[at + q] / 3 } }
+            }
+        }
+    }
+}
+@inline(always) priv fn bright(c: simd<f32, 4>, k: f32) -> simd<f32, 4> {
+    let m = hmax(c) * k
+    if m < 2.0 { sp(0.0) } else { c * sp(fmin((m - 2.0) / m, 1.0) * fmin(1.0, 30.0 / m)) }
+}

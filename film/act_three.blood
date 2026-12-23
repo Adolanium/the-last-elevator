@@ -1,0 +1,91 @@
+/// Floor 404.
+namespace elevator
+
+priv fn court_floor(k: Kit, w: World, mut st: Stage) {
+    // the number above the doors, for those inside
+    k.car.number(w, mut st, 404, mul(move_by(0.0, 2.275, CAR_D - 0.0075), rot_y(PI)), 0.17, 0.5)
+}
+priv fn shot_arrival(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    court_light(mut st)
+    let open = ease(0.42, 1.02, t)
+    if open > 0.0 { k.court.place(w, mut st, 0.0) }
+    let bump = gauss(t - 0.05, 0.05)
+    let c = CarPose { door: open, extinguisher: false, light: 0.55, floor: 404, ..CarPose.idle(k.car) }
+    let p = Pose.stand(move_by(0.0, 0.012 * bump, 0.24), gl)
+    p.lift = 0.8 * (1.0 - smooth(0.0, 0.16, t))
+    inside(mut w, mut k, mut st, c, p)
+    court_floor(k, w, mut st)
+    let j = v3(0.0, 0.05 * bump * (t * 90.0).sin(), 0.0)
+    let e = ease(0.3, 1.5, t)
+    let cp = v3(0.0, mix(1.52, 1.40, e), -0.74)
+    let q = v3(0.0, mix(1.70, 1.92, e), 1.0)
+    st.cam = Cam { q0: q + j, q1: q + j, ..camera(cp, q, 78.0) }
+    st.cam.lens = 0.002
+    st.cam.focus = mix(1.0, 9.0, ease(0.5, 0.9, t))
+    g.exposure = 1.45
+    g.bloom = 0.09
+}
+priv fn shot_court(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    court_light(mut st)
+    k.court.place(w, mut st, ease(0.05, 1.15, t))
+    let c = CarPose { door: 1.0, extinguisher: false, light: 1.6, floor: 404, shell: true, ..CarPose.idle(k.car) }
+    let p = Pose.stand(move_by(0.0, 0.0, 0.24), gl)
+    inside(mut w, mut k, mut st, c, p)
+    let e = ease(-0.4, 2.0, t)
+    let cp = v3(mix(-9.4, -8.2, e), mix(5.0, 6.2, e), mix(-13.0, -15.5, e))
+    let q = v3(mix(1.2, 0.2, e), mix(6.6, 7.4, e), 30.0)
+    st.lights.push(rect_light(v3(-6.0, 5.0, -3.0), v3(1.0, 0.0, 1.0), v3(0.0, 1.0, 0.6), v3(1.0, 0.76, 0.48) * sp(26.0), false))
+    st.lights.push(rect_light(v3(0.0, 2.1, 1.6), v3(0.5, 0.0, 0.0), v3(0.0, 0.0, 0.4), v3(1.0, 0.72, 0.42) * sp(26.0), false))
+    face_lights(mut st, v3(0.0, 1.0, 1.0))
+    st.lights[0].n = v3(0.0, 0.0, -1.0)
+    st.cam = camera(cp, q, 70.0)
+    let _ = gl
+    g.exposure = 1.5
+    g.bloom = 0.11
+    g.streak = 0.02
+}
+priv fn shot_stare(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    let c = CarPose { front: true, door: 1.0, extinguisher: false, light: 0.45, floor: 404, ..CarPose.idle(k.car) }
+    let p = Pose.stand(move_by(0.0, 0.0, 0.10), gl)
+    p.pitch = -0.07
+    p.look_y = 0.16
+    // for a moment something up there interests him: it is a mug
+    let mug = smooth(1.30, 1.38, t) * (1.0 - smooth(1.86, 1.94, t))
+    p.look_x = 0.20 * mug
+    p.look_y = 0.16 - 0.05 * mug
+    p.blink = fmax(blink_at(t, 0.78), blink_at(t, 2.10))
+    inside(mut w, mut k, mut st, c, p)
+    let a = 0.5 + 0.5 * (t * 2.1).sin()
+    st.lights.push(rect_light(v3(0.0, 3.4, 5.5), v3(2.6, 0.0, 0.0), v3(0.0, 0.8, 0.0), v3(1.0, 0.66, 0.30) * sp(8.5), false))
+    st.lights.push(rect_light(v3(-3.0, 1.8, 3.4), v3(0.9, 0.0, 0.7), v3(0.0, 1.2, 0.0), mix3(v3(0.35, 0.42, 1.0), v3(0.62, 0.30, 1.0), a) * sp(9.0), false))
+    st.lights.push(rect_light(v3(2.6, 0.6, 3.2), v3(0.6, 0.0, -0.5), v3(0.0, 0.7, 0.0), v3(0.30, 0.75, 1.0) * sp(3.0), false))
+    face_lights(mut st, v3(0.0, 1.6, 0.1))
+    let e = ease(-0.5, 2.6, t)
+    st.cam = camera(v3(0.0, 1.66, mix(1.62, 1.46, e)), v3(0.0, 1.655, 0.1), 31.0)
+    st.cam.lens = 0.007
+    st.cam.focus = mix(1.40, 1.24, e)
+    g.exposure = 1.3
+}
+priv fn shot_dismiss(mut w: World, mut k: Kit, mut st: Stage, mut g: Grade, t: f32, gl: f32) {
+    court_light(mut st)
+    let shut = ease(0.30, 0.56, t)
+    if shut < 1.0 { k.court.place(w, mut st, 1.0) }
+    let c = CarPose { door: 1.0 - shut, extinguisher: false, light: 0.55, floor: 404, ..CarPose.idle(k.car) }
+    let at = v3(0.12, 0.0, 0.24)
+    let p = Pose.stand(move_to(at), gl)
+    let reach_ = ease(-0.05, 0.24, t) * (1.0 - ease(0.42, 0.80, t))
+    p.left_out = 1.0 - ease(0.70, 0.88, t)
+    p.pointing = true
+    p.left_twist = -0.8
+    let tip = xf_pt(panel_xf(), v3(-0.06, 0.02, 0.03 - 0.008 * pulse(0.20, 0.25, 0.30, 0.36, t)))
+    p.point_left(mix3(v3(0.36, 0.98, 0.20), tip - at, reach_))
+    p.yaw = 0.16 * reach_
+    inside(mut w, mut k, mut st, c, p)
+    court_floor(k, w, mut st)
+    let cp = v3(-0.12, 1.42, -0.74)
+    st.cam = camera(cp, v3(0.06, 1.80, 1.0), 78.0)
+    st.cam.lens = 0.002
+    st.cam.focus = mix(9.0, 1.2, ease(0.3, 0.5, t))
+    g.exposure = 1.45
+    g.bloom = 0.09
+}

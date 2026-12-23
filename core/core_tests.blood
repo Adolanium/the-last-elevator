@@ -1,0 +1,47 @@
+/// The numbers everything else stands on.
+namespace elevator
+
+priv fn near(a: f32, b: f32, tol: f32) -> bool { fabs(a - b) <= tol }
+priv fn near3(a: simd<f32, 4>, b: simd<f32, 4>, tol: f32) -> bool { len(a - b) <= tol }
+
+test "a transform and its inverse cancel" {
+    for i in 0u32..64 {
+        let m = mul(move_by(rnd_in(i, 1, -9.0, 9.0), rnd_in(i, 2, -9.0, 9.0), 3.0), mul(rot_axis(rnd_dir(i, 3), rnd_in(i, 4, -3.0, 3.0)), scale3(0.5, 2.0, 1.3)))
+        let p = rnd_dir(i, 5) * sp(4.0)
+        assert near3(xf_pt(inverse(m), xf_pt(m, p)), p, 0.0005)
+    }
+}
+
+test "rotations keep lengths and right angles" {
+    for i in 0u32..64 {
+        let m = rot_axis(rnd_dir(i, 1), rnd_in(i, 2, -6.0, 6.0))
+        assert near(len(m.x), 1.0, 0.0001) && near(len(m.y), 1.0, 0.0001)
+        assert near3(cross(m.x, m.y), m.z, 0.0002)
+    }
+}
+
+test "sixteen samples fall into sixteen different strata" {
+    for seed in 0u32..32 {
+        let xs: u32 = 0
+        let ys: u32 = 0
+        for i in 0u32..16 {
+            let r = Rng { seed, index: i, dim: 0 }
+            let p = r.pair()
+            assert p.x >= 0.0 && p.x < 1.0 && p.y >= 0.0 && p.y < 1.0
+            xs = xs | (1 << (p.x * 16.0).to_u32())
+            ys = ys | (1 << (p.y * 16.0).to_u32())
+        }
+        assert xs == 0xffff
+        assert ys == 0xffff
+    }
+}
+
+test "noise is bounded, continuous and repeatable" {
+    for i in 0u32..500 {
+        let p = rnd_dir(i, 1) * sp(rnd_in(i, 2, 0.0, 90.0))
+        let a = noise(p)
+        assert a >= -1.3 && a <= 1.3
+        assert fabs(noise(p + g3(0.0005)) - a) < 0.02
+        assert noise(p) == a
+    }
+}

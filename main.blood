@@ -1,0 +1,130 @@
+/// THE LAST ELEVATOR: command line entry.
+namespace elevator
+
+pub fn save_png(path: str, move rgba: Vec<u8>, w: u32, h: u32) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let img = image.Image { w, h, pixels: move rgba }
+    std.sys.Fs.write(path, image.png_encode(img)?)?
+}
+
+/// The character development stage: a turntable under three lighting set-ups.
+priv fn dev_gerald(kind: str) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, image.Error } {
+    let w = World.new()
+    let t0 = std.perf.now_ns()
+    let g = Gerald.build(mut w, 1.0)
+    let t1 = std.perf.now_ns()
+    std.sys.Stdio.write_out("gerald: ${(t1 - t0) / 1000000} ms\n")?
+    let grey = w.paint(dye(0.18, 0.18, 0.18, 0.6))
+    let fl = Mesh.new()
+    fl.rbox(move_by(0.0, -0.05, 0.0), 6.0, 0.05, 6.0, 0.0, grey)
+    let flo = w.put(move fl)
+    let views: [(f32, f32, f32, f32); 6] = [(0.0f32, 1.66f32, 0.95f32, 24.0f32), (0.75, 1.66, 0.95, 24.0), (1.5, 1.64, 1.0, 24.0), (0.0, 1.05, 3.2, 36.0), (0.6, 1.05, 3.2, 36.0), (2.6, 1.05, 3.2, 36.0)]
+    for i in 0u64..6 {
+        let (a, y, dist, fov) = views[i]
+        if kind == "face" && i > 2 { continue }
+        if kind == "body" && i < 3 { continue }
+        let c = camera(v3(a.sin() * dist, y + 0.04, a.cos() * dist), v3(0.0, y, 0.0), fov)
+        let st = Stage.new(c)
+        st.sky = SKY_STUDIO
+        st.sky_a = g3(0.05)
+        st.sky_b = v3(0.16, 0.18, 0.22)
+        st.lights.push(rect_light(v3(-1.6, 2.6, 1.6), v3(0.5, 0.0, 0.5), v3(0.3, 0.6, -0.3), v3(1.0, 0.90, 0.78) * sp(9.0), false))
+        st.lights.push(rect_light(v3(1.9, 2.0, -1.2), v3(0.3, 0.0, 0.4), v3(0.0, 0.9, 0.0), v3(0.7, 0.85, 1.0) * sp(10.0), false))
+        for l in mut st.lights {
+            let to = v3(0.0, 1.5, 0.0) - l.p
+            if dot(to, l.n) < 0.0 { l.n = sp(0.0) - l.n }
+        }
+        st.insts.push(put(flo, xf_id()))
+        let p = Pose.stand(xf_id(), 0.0)
+        if kind == "act" {
+            p.blink = if i == 0 { 1.0 } else { 0.0 }
+            p.brow = if i == 1 { 0.006 } else { 0.0 }
+            p.lift = if i == 2 { 1.0 } else { 0.0 }
+            p.left_out = if i > 2 { 1.0 } else { 0.0 }
+            p.left = if i == 4 { v3(0.10, 1.20, 0.36) } else { v3(0.50, 1.35, 0.35) }
+            p.pointing = i != 4
+            p.gait = if i == 5 { 1.0 } else { 0.0 }
+            p.stride = 0.2
+        }
+        g.place(mut w, mut st, p)
+        st.seal(w)
+        let q = Quality { w: 576, h: 720, spp_min: 16, spp_max: 24, tol: 0.02, denoise: true }
+        let t2 = std.perf.now_ns()
+        let pl = expose(w, st, q, 0)
+        let t3 = std.perf.now_ns()
+        save_png("out/dev_${kind}_$i.png", develop(pl, Grade { vignette: 0.0, ..grade() }, 0, 0), 576, 720)?
+        std.sys.Stdio.write_out("view $i: ${(t3 - t2) / 1000000} ms\n")?
+    }
+}
+
+@derive(Copy)
+struct Mode { w: u32, h: u32, bars: u32, spp_min: u32, spp_max: u32, tol: f32, fine: f32 }
+const FINAL: Mode = Mode { w: 1920, h: 804, bars: 138, spp_min: 8, spp_max: 24, tol: 0.030, fine: 1.0 }
+/// Single pictures for the wall: 4K, no bars.
+const STILL: Mode = Mode { w: 3840, h: 1608, bars: 0, spp_min: 8, spp_max: 32, tol: 0.026, fine: 1.0 }
+const PREVIEW: Mode = Mode { w: 960, h: 402, bars: 69, spp_min: 8, spp_max: 16, tol: 0.03, fine: 0.8 }
+const DRAFT: Mode = Mode { w: 640, h: 268, bars: 0, spp_min: 8, spp_max: 8, tol: 0.05, fine: 0.6 }
+
+/// Renders the listed frames, skipping those already on disk, so an interrupted run resumes.
+priv fn render(frames: Vec<u32>, m: Mode, dir: str) needs { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, image.Error } {
+    std.sys.Fs.make_dir_all(dir)?
+    let w = World.new()
+    let t0 = std.perf.now_ns()
+    let k = Kit.build(mut w, m.fine)
+    std.sys.Stdio.write_out("built the world in ${(std.perf.now_ns() - t0) / 1000000} ms\n")?
+    for f in frames {
+        let num = "${f + 100000}"
+        let path = "$dir/f${num[1..6]}.png"
+        if std.sys.Fs.exists(path)? { continue }
+        let a = std.perf.now_ns()
+        let (st, g) = stage_for(mut w, mut k, f)
+        let b = std.perf.now_ns()
+        let pl = expose(w, st, Quality { w: m.w, h: m.h, spp_min: m.spp_min, spp_max: m.spp_max, tol: m.tol, denoise: true, key: g.exposure * 1.25 }, f)
+        let part = "$path.part"
+        let rgba = develop(pl, g, f, m.bars)
+        letter(mut rgba, w, st, m.w, m.h, m.bars)
+        save_png(part, move rgba, m.w, m.h + 2 * m.bars)?
+        std.sys.Fs.rename(part, path)?
+        std.sys.Stdio.write_out("frame $f shot ${shot_at(f).id} stage ${(b - a) / 1000000} ms render ${(std.perf.now_ns() - b) / 1000000} ms\n")?
+    }
+}
+const USAGE: str = """
+    THE LAST ELEVATOR
+      elevator render [draft|preview|final|still] [FROM:TO] [DIR]   render frames; finished ones are skipped
+      elevator frames [draft|preview|final|still] DIR N [N ...]     render single frames
+      elevator sound [OUT.wav] [LOUDNESS] [band|rest]               mix the soundtrack, or one side of it
+      elevator gerald [face|body|act]                               the character turntable
+
+    """
+priv fn mode_of(s: str) -> Mode { if s == "final" { FINAL } else if s == "still" { STILL } else if s == "preview" { PREVIEW } else { DRAFT } }
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, image.Error, audio.Error } {
+    let a = std.os.args()
+    let verb = if a.len() > 0 { a[0].clone() } else { "help" }
+    provide { std.tasks.PoolTasks } {
+        if verb == "gerald" { dev_gerald(if a.len() > 1 { a[1].clone() } else { "face" })? } else if verb == "render" {
+            let mode = if a.len() > 1 { a[1].clone() } else { "preview" }
+            let from: u32 = 0
+            let to = FILM_FRAMES
+            if a.len() > 2 {
+                let r = a[2].split(":")
+                from = (std.num.parse_u64(r[0]) ?? 0).to_u32()
+                to = if r.len() > 1 { (std.num.parse_u64(r[1]) ?? 0).to_u32() } else { from + 1 }
+            }
+            let fs: Vec<u32> = []
+            for f in from..to { fs.push(f) }
+            render(fs, mode_of(mode), if a.len() > 3 { a[3].clone() } else { "out/$mode" })?
+        } else if verb == "frames" && a.len() > 3 {
+            let fs: Vec<u32> = []
+            for i in 3..a.len() { fs.push((std.num.parse_u64(a[i]) ?? 0).to_u32()) }
+            render(fs, mode_of(a[1]), a[2])?
+        } else if verb == "sound" {
+            let path = if a.len() > 1 { a[1].clone() } else { "out/sound.wav" }
+            let loud: f32 = if a.len() > 2 { 0.0 - (std.num.parse_u64(a[2]) ?? 16).to_f32() } else { -16.0 }
+            let t0 = std.perf.now_ns()
+            let b = mix_film("sound/samples", loud, if a.len() > 3 && a[3] == "band" { .Band } else if a.len() > 3 && a[3] == "rest" { .Rest } else { .Film })?
+            let q = audio.measure_lufs(b.samples.view_of(), RATE)
+            std.sys.Fs.write(path, audio.encode_wav_i24(b)?)?
+            std.sys.Stdio.write_out("$path: ${q.integrated_lufs} LUFS, peak ${q.true_peak_dbtp} dBTP, range ${q.lra_lu} LU, mixed in ${(std.perf.now_ns() - t0) / 1000000} ms\n")?
+        } else { std.sys.Stdio.write_out(USAGE)? }
+    }
+}

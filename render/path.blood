@@ -1,0 +1,463 @@
+/// The integrator: unidirectional path tracing with next event estimation, multiple importance
+/// sampling, diffusion under skin, cut-out decals, thin glass and single-scattering haze.
+namespace elevator
+
+/// One camera sample, split so that the denoiser can treat each part on its own terms.
+@derive(Copy)
+pub struct Sample {
+    /// Diffuse light arriving at the first surface, without its colour.
+    d: simd<f32, 4>
+    /// Everything glossy.
+    s: simd<f32, 4>
+    /// Directly visible light sources and backgrounds; noise free.
+    e: simd<f32, 4>
+    alb: simd<f32, 4>
+    n: simd<f32, 4>
+    pos: simd<f32, 4>
+    /// What a mirror-like first surface shows: normal of the reflected thing.
+    g: simd<f32, 4>
+    hair: f32
+    /// The sample is a reflection in a pane, not the thing behind it.
+    pane: bool = false
+}
+
+@inline priv fn eps_at(p: simd<f32, 4>) -> f32 { 0.00012 + 1.6e-6 * hmax(vabs(p)) }
+
+priv fn clear_path(w: World, st: Stage, p: simd<f32, 4>, d: simd<f32, 4>, dist: f32, time: f32) -> bool {
+    let h = Hit { t: dist, u: 0.0, v: 0.0, prim: 0, inst: NONE }
+    !cast(w, st, p, d, time, SHADOW_RAY, mut h)
+}
+@inline(always) priv fn cap(c: simd<f32, 4>, k: f32) -> simd<f32, 4> {
+    let m = hmax(c)
+    if m > k { c * sp(k / m) } else if m >= 0.0 { c } else { sp(0.0) }
+}
+@inline(always) priv fn mis(a: f32, b: f32) -> f32 {
+    let a2 = a * a
+    a2 / (a2 + b * b + 1.0e-20)
+}
+
+/// Fills in the shading point for a hit.
+priv fn spot_at(w: World, st: Stage, h: Hit, o: simd<f32, 4>, d: simd<f32, 4>, time: f32, foot: f32) -> (Spot, u32) {
+    let i = st.insts[h.inst.to_u64()]
+    let m = w.meshes[i.mesh.to_u64()]
+    let x = i.at(time)
+    let p = o + d * sp(h.t)
+    if m.segs.len() > 0 {
+        let s = m.segs[h.prim.to_u64()]
+        let k = v4(1.0, 1.0, 1.0, 0.0)
+        let tan = norm(xf_dir(x, (s.b - s.a) * k))
+        let side = norm(cross(tan, sp(0.0) - d))
+        let face = cross(side, tan)
+        let c = clamp(h.v, -0.98, 0.98)
+        let n = norm(side * sp(c) + face * sp((1.0 - c * c).sqrt()))
+        return (Spot { p, n, ng: tan, r: v3(s.root, s.id.to_f32(), 0.0), no: n, d, foot, t: h.t, u: h.u, v: h.v }, i.mat)
+    }
+    let t = m.tris[h.prim.to_u64()]
+    let a = t.a.to_u64()
+    let b = t.b.to_u64()
+    let c = t.c.to_u64()
+    let wa = 1.0 - h.u - h.v
+    let no = norm(m.nrm[a] * sp(wa) + m.nrm[b] * sp(h.u) + m.nrm[c] * sp(h.v))
+    let r = m.rest[a] * sp(wa) + m.rest[b] * sp(h.u) + m.rest[c] * sp(h.v)
+    let inv = if i.moving { inverse(x) } else { i.inv }
+    let go = cross(m.pos[b] - m.pos[a], m.pos[c] - m.pos[a])
+    let ng = norm(v3(dot(inv.x, go), dot(inv.y, go), dot(inv.z, go)))
+    let n = norm(v3(dot(inv.x, no), dot(inv.y, no), dot(inv.z, no)))
+    if dot(ng, n) < 0.0 { ng = sp(0.0) - ng }
+    if dot(ng, d) > 0.0 {
+        ng = sp(0.0) - ng
+        n = sp(0.0) - n
+    }
+    if dot(v3(dot(inv.x, no), dot(inv.y, no), dot(inv.z, no)), n) < 0.0 { no = sp(0.0) - no }
+    (Spot { p, n, ng, r, no, d, foot, t: h.t, u: h.u, v: h.v }, if i.mat == NONE { t.mat } else { i.mat })
+}
+/// Pulls a shading normal back so that the surface still faces the viewer.
+@inline priv fn face_front(n: simd<f32, 4>, d: simd<f32, 4>) -> simd<f32, 4> {
+    let c = dot(n, d)
+    if c > -0.02 { norm(n - d * sp(c + 0.02)) } else { n }
+}
+
+/// Moves a diffuse interaction sideways through skin: a radius from a sum-of-exponentials
+/// profile, a probe back onto the surface, and the weight each colour gives that radius.
+priv fn under_skin(w: World, st: Stage, q: Spot, inst: u32, mfp: f32, time: f32, mut rng: Rng) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    let miss = (q.p, q.n, g3(1.0))
+    let a = rng.pair()
+    let b = rng.pair()
+    let dist = v3(mfp, mfp * 0.36, mfp * 0.20)
+    let ch = fmin(b.x * 3.0, 2.99).to_u32()
+    let dm = axis(dist, ch)
+    // half the energy at d, half at 3d
+    let long = b.y < 0.5
+    let r = 0.0 - (if long { 3.0 * dm } else { dm }) * fmax(1.0 - a.x, 1.0e-5).ln()
+    let rmax = dm * 9.0
+    if r > rmax { return miss }
+    let f = frame(q.n)
+    let ang = TAU * a.y
+    let h = (rmax * rmax - r * r).sqrt() * 0.6
+    let top = q.p + f.x * sp(r * ang.cos()) + f.y * sp(r * ang.sin()) + q.n * sp(h)
+    let i = st.insts[inst.to_u64()]
+    let hit = Hit { t: 2.0 * h, u: 0.0, v: 0.0, prim: 0, inst: NONE }
+    let down = sp(0.0) - q.n
+    if !Blas.hit(w.blas[i.mesh.to_u64()], xf_pt(i.inv, top), xf_dir(i.inv, down), mut hit, inst, false) { return miss }
+    let (e, _) = spot_at(w, st, hit, top, down, time, q.foot)
+    let rr = fmax(len(e.p - q.p), r)
+    let pr = v3(profile(rr, vx(dist)), profile(rr, vy(dist)), profile(rr, vz(dist)))
+    let ps = (profile(r, vx(dist)) + profile(r, vy(dist)) + profile(r, vz(dist))) / 3.0
+    (e.p, e.n, vmin(pr * sp(1.0 / fmax(ps, 1.0e-9)), g3(3.0)))
+}
+@inline(always) priv fn profile(r: f32, d: f32) -> f32 { ((0.0 - r / d).exp() + (0.0 - r / (3.0 * d)).exp() / 3.0) / (2.0 * d) }
+
+pub fn trace(w: World, st: Stage, o0: simd<f32, 4>, d0: simd<f32, 4>, time: f32, cone: f32, mode: u32, near: [f32], rest: [f32], mut rng: Rng) -> Sample {
+    let out = Sample { d: sp(0.0), s: sp(0.0), e: sp(0.0), alb: sp(0.0), n: sp(0.0), pos: d0 * sp(1.0e4), g: sp(0.0), hair: 0.0 }
+    let o = o0
+    let d = d0
+    // throughput of the diffuse and glossy layers, once the first surface has split them
+    let td = sp(0.0)
+    let ts = g3(1.0)
+    let first = true
+    let through = g3(1.0)
+    let pdf_b: f32 = -1.0
+    let last = o0
+    let gone: f32 = 0.0
+    let spread = cone
+    let bounce: u32 = 0
+    let steps: u32 = 0
+    let mirror = false
+    let paned = false
+    // how blurred the path already is: later surfaces need not be sharper than that
+    let dull: f32 = 0.0
+    while bounce < st.bounces && steps < 48 {
+        steps += 1
+        let h = Hit { t: FAR, u: 0.0, v: 0.0, prim: 0, inst: NONE }
+        let kind = if first { CAMERA_RAY } else { BOUNCE_RAY }
+        let _ = cast(w, st, o, d, time, kind, mut h)
+        let (li, lt) = hit_light(st, o, d, h.t, first)
+        if first && st.vol != 0 && mode == 0 {
+            let (c, tr) = volume(st, o, d, fmin(h.t, lt), time, rng.one())
+            out.e = out.e + through * c
+            through = through * tr
+        }
+        if first && st.fog > 0.0 {
+            let far = fmin(fmin(h.t, lt), 60.0)
+            let k = rng.pair()
+            let x = far * k.x
+            let p = o + d * sp(x)
+            let l = pick_light(st, near, p, k.y, rng.pair())
+            if l.pdf > 0.0 && clear_path(w, st, p, l.w, l.dist * 0.999, time) {
+                let c = dot(l.w, d)
+                let g: f32 = 0.55
+                let ph = (1.0 - g * g) / (4.0 * PI * std.f32.pow(1.0 + g * g - 2.0 * g * c, 1.5))
+                out.s = out.s + cap(l.e * st.fog_col * sp(st.fog * far * ph * (0.0 - st.fog * (x + fmin(l.dist, 20.0) * 0.5)).exp() / l.pdf), 4.0) * through
+            }
+            through = through * sp((0.0 - st.fog * far).exp())
+        }
+        if li != 99 {
+            let e = st.lights[li].e
+            if first { out.e = out.e + through * e } else {
+                let wgt = if pdf_b < 0.0 { 1.0 } else if pdf_b == 0.0 { 0.0 } else { mis(pdf_b, light_pdf(st, if bounce <= 1 { near } else { rest }, last, li, d, lt)) }
+                out.d = out.d + cap(td * e * sp(wgt), st.clamp)
+                out.s = out.s + cap(ts * e * sp(wgt), st.clamp)
+            }
+            break
+        }
+        if h.inst == NONE {
+            let e = sky(st, o, d, first, time, rng.one())
+            if first && st.haze > 0.0 {
+                // the air lies in a layer: a level view goes through all of it, a steep one hardly any
+                let k = (0.0 - st.haze * 70.0 / fmax(vy(d), 1.0e-4)).exp()
+                e = mix3(mix3(st.haze_a, st.haze_b, std.f32.pow(sat(dot(d, st.sky_q)), 6.0)), e, k)
+            }
+            if first { out.e = out.e + through * e } else {
+                out.d = out.d + cap(td * e, st.clamp)
+                out.s = out.s + cap(ts * e, st.clamp)
+            }
+            break
+        }
+        if first && st.haze > 0.0 {
+            let k = (0.0 - st.haze * h.t).exp()
+            let c = mix3(st.haze_a, st.haze_b, std.f32.pow(sat(dot(d, st.sky_q)), 6.0))
+            out.e = out.e + through * c * sp(1.0 - k)
+            through = through * sp(k)
+        }
+        gone += h.t
+        let i = st.insts[h.inst.to_u64()]
+        let (q, mat) = spot_at(w, st, h, o, d, time, h.t * spread + (gone - h.t) * cone)
+        let pt = w.paints[mat.to_u64()]
+        let e = eps_at(q.p)
+        if mode != 0 {
+            let (go_on, c, sh) = debug_view(w, mode, i, h, q, pt)
+            if go_on {
+                o = q.p + d * sp(e)
+                continue
+            }
+            if !sh {
+                if first { out.e = out.e + through * c } else {
+                    out.d = out.d + td * c
+                    out.s = out.s + ts * c
+                }
+                break
+            }
+        }
+        if pt.kind == LABEL && mode == 0 {
+            // a decal: ink where the lettering is, nothing elsewhere
+            let dist = w.tex[i.tex.to_u64()].at(vx(q.r), vy(q.r))
+            let aa = fmax(q.foot / fmax(len(i.x0.y) * 0.5, 1.0e-6), 0.004)
+            if rng.one() >= sat(0.5 - dist / aa) {
+                o = q.p + d * sp(e)
+                continue
+            }
+        }
+        if pt.kind == GLASS && mode == 0 {
+            let c = fabs(dot(d, q.n))
+            let fr = 0.04 + 0.96 * schlick(c)
+            let refl = 2.0 * fr / (1.0 + fr)
+            // Seen directly, every fourth sample takes the reflection and the rest look through, each
+            // weighted to match: chance would speckle the view behind the pane.
+            let pass = if !first { rng.one() >= refl } else { paned || rng.index % 4 != 3 }
+            if first { through = through * sp(if paned { 1.0 - refl } else if pass { (1.0 - refl) * 4.0 / 3.0 } else { refl * 4.0 }) }
+            paned = true
+            if pass {
+                if first { through = through * pt.base } else {
+                    td = td * pt.base
+                    ts = ts * pt.base
+                }
+                o = q.p + d * sp(e)
+                continue
+            }
+            o = q.p + q.ng * sp(e)
+            d = reflect(d, q.n)
+            if first {
+                ts = through
+                td = sp(0.0)
+                out.pane = true
+                out.n = q.n
+                out.pos = q.p
+                mirror = true
+            }
+            first = false
+            pdf_b = -1.0
+            bounce += 1
+            continue
+        }
+        let s = look(w, st, i, if mode == VIEW_DEV { dev_paint(i, q, pt) } else { pt }, q)
+        s.n = face_front(s.n, d)
+        if !first && dull > s.rough {
+            s.aniso = s.aniso * sat(1.0 - (dull - s.rough) * 2.5)
+            s.rough = dull
+        }
+        let wo = sp(0.0) - d
+        let l = lobes(s, wo)
+        if vx(s.emit) + vy(s.emit) + vz(s.emit) > 0.0 {
+            if first { out.e = out.e + through * s.emit } else {
+                out.d = out.d + cap(td * s.emit, st.clamp)
+                out.s = out.s + cap(ts * s.emit, st.clamp)
+            }
+        }
+        if first {
+            out.alb = s.base * sp(1.0 - s.metal)
+            out.n = s.n
+            out.pos = q.p
+            out.g = s.n
+            out.hair = if s.hair { 1.0 } else { 0.0 }
+            mirror = s.rough < 0.16 || s.coat > 0.5
+        } else if mirror {
+            out.g = s.n + s.base * sp(0.5)
+            mirror = false
+        }
+        let off = q.p + (if s.hair { wo * sp(e * 3.0) } else { q.ng * sp(e) })
+        // light to diffuse is counted without the surface colour on the first surface
+        let l1 = if first { Lobes { base: g3(1.0) * sp(1.0 - s.metal), ..l } } else { l }
+
+        if first && s.sss > 0.0 {
+            let (sp2, sn2, wt) = under_skin(w, st, q, h.inst, s.sss, time, mut rng)
+            let p2 = sp2 + sn2 * sp(e)
+            let k = rng.pair()
+            let a = pick_light(st, near, p2, k.x, rng.pair())
+            let c = dot(a.w, sn2)
+            if a.pdf > 0.0 && c > 0.0 && clear_path(w, st, p2, a.w, a.dist * 0.9995, time) {
+                out.d = out.d + cap(through * wt * a.e * sp(c * INV_PI / a.pdf), st.clamp * 4.0)
+            }
+            let b = pick_light(st, near, off, k.y, rng.pair())
+            if b.pdf > 0.0 {
+                let f = l1.eval(b.w)
+                if f.pdf > 0.0 && clear_path(w, st, off, b.w, b.dist * 0.9995, time) {
+                    out.s = out.s + cap(through * f.s * b.e * sp(mis(b.pdf, f.pdf) / b.pdf), st.clamp * 4.0)
+                }
+            }
+            first = false
+            last = off
+            bounce += 1
+            if rng.one() < l.pd {
+                td = through * wt * sp(1.0 / l.pd)
+                ts = sp(0.0)
+                d = xf_dir(frame(sn2), cosine_dir(rng.pair()))
+                o = p2
+                pdf_b = 0.0
+            } else {
+                d = l.pick(rng.pair(), l.pd + 1.0e-4)
+                if dot(d, d) == 0.0 { break }
+                let f = l1.eval(d)
+                if f.pdf <= 0.0 { break }
+                let pdf = f.pdf - l.pd * fmax(dot(d, s.n), 0.0) * INV_PI
+                ts = through * f.s * sp(1.0 / fmax(pdf, 1.0e-6))
+                td = sp(0.0)
+                o = off
+                pdf_b = f.pdf
+            }
+            spread += 0.3
+            dull = 0.60
+            continue
+        }
+
+        let k = rng.pair()
+        let a = pick_light(st, if first { near } else { rest }, off, k.x, rng.pair())
+        if a.pdf > 0.0 {
+            let f = l1.eval(a.w)
+            if f.pdf > 0.0 && clear_path(w, st, off, a.w, a.dist * 0.9995, time) {
+                let wgt = if a.dist >= FAR { 1.0 / a.pdf } else { mis(a.pdf, f.pdf) / a.pdf }
+                if first {
+                    out.d = out.d + cap(through * f.d * a.e * sp(wgt), st.clamp * 4.0)
+                    out.s = out.s + cap(through * f.s * a.e * sp(wgt), st.clamp * 4.0)
+                } else {
+                    let c = (f.d + f.s) * a.e * sp(wgt)
+                    out.d = out.d + cap(td * c, st.clamp)
+                    out.s = out.s + cap(ts * c, st.clamp)
+                }
+            }
+        }
+        d = l.pick(rng.pair(), k.y)
+        if dot(d, d) == 0.0 { break }
+        let f = l1.eval(d)
+        if f.pdf <= 1.0e-9 { break }
+        let k1 = sp(1.0 / f.pdf)
+        if first {
+            td = through * f.d * k1
+            ts = through * f.s * k1
+        } else {
+            let c = (f.d + f.s) * k1
+            td = td * c
+            ts = ts * c
+        }
+        first = false
+        pdf_b = f.pdf
+        last = off
+        o = if s.hair { q.p + d * sp(e * 3.0) } else { off }
+        dull = fmin(0.60, fmax(dull, if k.y < l.pd { 1.0 } else { s.rough * 1.7 }))
+        spread += s.rough * s.rough * 0.6 + (if k.y < l.pd { 0.3 } else { 0.0 })
+        bounce += 1
+        if bounce > 1 {
+            let live = sat(fmax(hmax(td * out.alb), hmax(ts)) * 1.2)
+            if rng.one() >= live { break }
+            td = td * sp(1.0 / live)
+            ts = ts * sp(1.0 / live)
+        }
+    }
+    out
+}
+
+pub const VIEW_DEV: u32 = 1
+pub const VIEW_WIRE: u32 = 2
+pub const VIEW_NORMAL: u32 = 3
+pub const VIEW_MISSING: u32 = 4
+
+/// The renderer's own debug views, used on screen when reality stops compiling. Answers
+/// (look through this surface, colour, shade it anyway).
+priv fn debug_view(w: World, mode: u32, i: Inst, h: Hit, q: Spot, pt: Paint) -> (bool, simd<f32, 4>, bool) {
+    let m = w.meshes[i.mesh.to_u64()]
+    if mode == VIEW_WIRE {
+        if m.segs.len() > 0 { return (q.v.to_bits() & 63 != 0, v3(0.05, 0.5, 0.25), false) }
+        let t = m.tris[h.prim.to_u64()]
+        let x = i.x0
+        let a = xf_pt(x, m.pos[t.a.to_u64()])
+        let b = xf_pt(x, m.pos[t.b.to_u64()])
+        let c = xf_pt(x, m.pos[t.c.to_u64()])
+        let ar = len(cross(b - a, c - a))
+        let e1 = h.v * ar / fmax(len(b - a), 1.0e-9)
+        let e2 = h.u * ar / fmax(len(c - a), 1.0e-9)
+        let e3 = (1.0 - h.u - h.v) * ar / fmax(len(c - b), 1.0e-9)
+        let e = fmin(e1, fmin(e2, e3))
+        let big = ar > sq(q.foot * 7.0)
+        if e < q.foot * 0.75 && (big || q.v < 0.12) {
+            let f = fmax(0.12, 1.0 - fabs(dot(q.n, q.d)) * 0.8)
+            return (false, v3(0.10, 1.25, 0.62) * sp(f * (if big { 1.0 } else { 0.45 })), false)
+        }
+        return (true, sp(0.0), false)
+    }
+    if mode == VIEW_NORMAL { return (false, (q.n + g3(1.0)) * sp(0.42), false) }
+    if mode == VIEW_MISSING {
+        let uv = face_uv(q.p * sp(4.0), q.n)
+        let k = (std.f32.floor(uv.x) + std.f32.floor(uv.y)).to_i64() & 1
+        let c = if k == 0 { v3(1.0, 0.0, 0.9) } else { g3(0.006) }
+        return (false, c * sp(0.35 + 0.65 * fabs(dot(q.n, q.d))), false)
+    }
+    let _ = pt
+    (false, sp(0.0), true)
+}
+/// The orange and grey measuring grid every level designer knows.
+priv fn dev_paint(i: Inst, q: Spot, pt: Paint) -> Paint {
+    if pt.kind == LABEL || pt.kind == GLASS || pt.kind == HAIR { return dye(0.5, 0.5, 0.5, 0.9) }
+    let uv = face_uv(q.r, q.no)
+    let minor = fmin(grid_dist(uv.x, 0.125), grid_dist(uv.y, 0.125))
+    let major = fmin(grid_dist(uv.x, 0.5), grid_dist(uv.y, 0.5))
+    let k = hash1(i.mesh + i.seed)
+    let c = if k % 3 == 0 { v3(0.82, 0.32, 0.06) } else if k % 3 == 1 { g3(0.32) } else { g3(0.16) }
+    let l = fmax((1.0 - smooth(0.0, 0.0022 + q.foot, minor)) * 0.35, 1.0 - smooth(0.001, 0.005 + q.foot, major))
+    dye(mix(vx(c), 0.9, l), mix(vy(c), 0.9, l), mix(vz(c), 0.9, l), 0.92)
+}
+
+/// Sends a few rays through every tile of the picture and asks each light whether it can be seen
+/// from where they land. The light sampler then stops wasting samples on lamps behind doors.
+pub fn scout(w: World, st: Stage, fw: u32, fh: u32, shot: u32) -> Scout needs { std.tasks.Tasks } {
+    let tw: u32 = 60
+    let th = umax((tw * fh / fw).to_u64(), 1).to_u32()
+    let n = umin(st.lights.len(), MAX_LIGHTS)
+    let raw = Vec.with_capacity<f32>((tw * th * 2).to_u64() * MAX_LIGHTS)
+    for _ in 0..(tw * th * 2).to_u64() * MAX_LIGHTS { raw.push(0.0) }
+    // each row: shares seen from first hits, then from one bounce further
+    std.tasks.par_for_chunks_mut<f32>(mut raw.items.view_of_mut(), 2 * MAX_LIGHTS, { k: u64, mut row: [f32] =>
+        let tx = (k % tw.to_u64()).to_f32()
+        let ty = (k / tw.to_u64()).to_f32()
+        for r in 0u32..12 {
+            let rng = Rng { seed: hash3(k.to_u32(), shot, 77), index: r, dim: 0 }
+            let j = rng.pair()
+            let time = rng.one()
+            let (o, d) = cam_ray(st.cam, fw, fh, (tx + j.x) / tw.to_f32() * fw.to_f32(), (ty + j.y) / th.to_f32() * fh.to_f32(), time, P2 { x: 0.5, y: 0.5 })
+            for leg in 0u64..2 {
+                let h = Hit { t: FAR, u: 0.0, v: 0.0, prim: 0, inst: NONE }
+                if !cast(w, st, o, d, time, if leg == 0 { CAMERA_RAY } else { BOUNCE_RAY }, mut h) { break }
+                let (q, _) = spot_at(w, st, h, o, d, time, 0.0)
+                let p = q.p + q.ng * sp(eps_at(q.p) * 4.0)
+                for i in 0..n {
+                    let one: [f32; 24] = [0.0f32; 24]
+                    one[i] = 1.0
+                    let a = pick_light(st, one, p, 0.0, rng.pair())
+                    if a.pdf > 0.0 && dot(a.w, q.ng) > 0.0 && clear_path(w, st, p, a.w, a.dist * 0.999, time) { row[leg * MAX_LIGHTS + i] += 1.0 / 12.0 }
+                }
+                o = p
+                d = xf_dir(frame(q.n), cosine_dir(rng.pair()))
+            }
+        }
+    })
+    let out = Vec.with_capacity<f32>((tw * th + 1).to_u64() * MAX_LIGHTS)
+    let all: [f32; 24] = [0.0f32; 24]
+    for y in 0..th.to_i32() {
+        for x in 0..tw.to_i32() {
+            for i in 0..MAX_LIGHTS {
+                let s: f32 = 0.0
+                for b in 0i32..3 {
+                    for a in 0i32..3 {
+                        let ax = x + a - 1
+                        let ay = y + b - 1
+                        if ax < 0 || ay < 0 || ax >= tw.to_i32() || ay >= th.to_i32() { continue }
+                        s += raw[(ay * tw.to_i32() + ax).to_u64() * 2 * MAX_LIGHTS + i]
+                    }
+                }
+                let far = raw[(y * tw.to_i32() + x).to_u64() * 2 * MAX_LIGHTS + MAX_LIGHTS + i]
+                all[i] += (s / 9.0 + far) / (tw * th).to_f32()
+                out.push(0.03 + sat(s / 4.0))
+            }
+        }
+    }
+    for i in 0..MAX_LIGHTS { out.push(0.03 + sat(all[i])) }
+    Scout { w: tw, h: th, seen: move out }
+}

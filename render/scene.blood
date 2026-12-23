@@ -1,0 +1,196 @@
+/// What a frame is made of: a persistent `World` of meshes and paints, and a `Stage` of
+/// instances, lights and a camera rebuilt for every frame.
+namespace elevator
+
+pub struct World { meshes: Vec<Mesh>, blas: Vec<Blas>, paints: Vec<Paint>, tex: Vec<Tex> }
+
+pub fn World.new() -> World { World { meshes: [], blas: [], paints: [], tex: [] } }
+pub fn World.put(mut w: World, move m: Mesh) -> u32 {
+    w.blas.push(Blas.build(m))
+    w.meshes.push(move m)
+    (w.meshes.len() - 1).to_u32()
+}
+pub fn World.paint(mut w: World, p: Paint) -> u32 {
+    w.paints.push(p)
+    (w.paints.len() - 1).to_u32()
+}
+
+pub const SEE_ALL: u32 = 7
+/// Visible to the camera and to bounce rays but casts no shadow.
+pub const NO_SHADOW: u32 = 5
+/// Casts shadows and shows up in reflections but the camera looks through it.
+pub const NO_CAMERA: u32 = 6
+
+@derive(Copy)
+pub struct Inst {
+    mesh: u32
+    x0: Xf
+    x1: Xf
+    inv: Xf
+    moving: bool
+    mask: u32
+    /// Replaces every material of the mesh when not `NONE`.
+    mat: u32
+    tint: simd<f32, 4>
+    tex: u32
+    glow: f32
+    seed: u32
+}
+pub fn put(mesh: u32, x: Xf) -> Inst {
+    Inst { mesh, x0: x, x1: x, inv: inverse(x), moving: false, mask: SEE_ALL, mat: NONE, tint: g3(1.0), tex: NONE, glow: 1.0, seed: 0 }
+}
+/// An instance that travels from `a` to `b` while the shutter is open.
+pub fn put_moving(mesh: u32, a: Xf, b: Xf) -> Inst { Inst { x1: b, moving: true, ..put(mesh, a) } }
+
+pub const RECT: u32 = 0
+pub const ORB: u32 = 1
+pub const SUN: u32 = 2
+/// `u` and `v` are the half extents of a rectangle; an orb keeps its radius in `r`; a sun shines
+/// from direction `n` and `r` is the sine of its angular radius.
+@derive(Copy)
+pub struct Light { kind: u32, p: simd<f32, 4>, u: simd<f32, 4>, v: simd<f32, 4>, n: simd<f32, 4>, e: simd<f32, 4>, r: f32, area: f32, show: bool }
+
+pub fn rect_light(p: simd<f32, 4>, u: simd<f32, 4>, v: simd<f32, 4>, e: simd<f32, 4>, show: bool) -> Light {
+    let c = cross(u, v)
+    Light { kind: RECT, p, u, v, n: norm(c), e, r: 0.0, area: 4.0 * len(c), show }
+}
+pub fn orb_light(p: simd<f32, 4>, r: f32, e: simd<f32, 4>, show: bool) -> Light {
+    Light { kind: ORB, p, u: sp(0.0), v: sp(0.0), n: v3(0.0, 1.0, 0.0), e, r, area: PI * r * r, show }
+}
+pub fn sun_light(dir: simd<f32, 4>, r: f32, e: simd<f32, 4>) -> Light {
+    Light { kind: SUN, p: sp(0.0), u: sp(0.0), v: sp(0.0), n: norm(dir), e, r, area: 1.0, show: false }
+}
+
+@derive(Copy)
+pub struct Cam {
+    p0: simd<f32, 4>
+    p1: simd<f32, 4>
+    q0: simd<f32, 4>
+    q1: simd<f32, 4>
+    up: simd<f32, 4>
+    /// Half-width of the image plane at distance one.
+    zoom: f32
+    lens: f32
+    focus: f32
+}
+/// `fov` is the horizontal field of view in degrees.
+pub fn camera(p: simd<f32, 4>, q: simd<f32, 4>, fov: f32) -> Cam {
+    Cam { p0: p, p1: p, q0: q, q1: q, up: v3(0.0, 1.0, 0.0), zoom: (fov * PI / 360.0).tan(), lens: 0.0, focus: len(q - p) }
+}
+
+/// A line of lettering laid over the finished picture. `x` and `y` are fractions of the frame,
+/// `size` is the height of the texture (two cap heights) as a fraction of the picture height.
+@derive(Copy)
+pub struct Caption { tex: u32, x: f32, y: f32, size: f32, ink: simd<f32, 4>, left: bool, shade: bool, show: f32 = 1.0 }
+
+pub struct Stage {
+    captions: Vec<Caption>
+    /// A progress bar under the first caption, when not negative.
+    bar: f32
+    insts: Vec<Inst>
+    tlas: Tree
+    lights: Vec<Light>
+    cam: Cam
+    sky: u32
+    sky_a: simd<f32, 4>
+    sky_b: simd<f32, 4>
+    /// Free parameters of the sky: usually a centre with a size in lane 3, a direction, an amount.
+    sky_p: simd<f32, 4>
+    sky_q: simd<f32, 4>
+    sky_k: f32
+    /// Which glowing or smoking thing fills the air, where it is, which way it goes, how strong.
+    vol: u32
+    vol_p: simd<f32, 4>
+    vol_d: simd<f32, 4>
+    vol_k: f32
+    vol_t: f32
+    /// A gravitational lens in direction `hole`: Einstein angle, shadow angle, frame dragging.
+    hole: simd<f32, 4>
+    hole_e: f32
+    hole_s: f32
+    hole_w: f32
+    fog: f32
+    fog_col: simd<f32, 4>
+    /// Aerial perspective for open air: density per metre, its colour, and its colour toward the sun.
+    haze: f32
+    haze_a: simd<f32, 4>
+    haze_b: simd<f32, 4>
+    /// Seconds since the start of the film, at shutter open.
+    t: f32
+    /// 0 is the finished picture; the others are the renderer's debug views.
+    view_mode: u32
+    /// The mode right of the vertical line `wipe` (0 to 1 across the picture).
+    view_next: u32
+    wipe: f32
+    clamp: f32
+    bounces: u32
+    /// Share of the usual samples per pixel; below one where marching through air is the cost.
+    effort: f32
+}
+pub fn Stage.new(cam: Cam) -> Stage {
+    Stage {
+        captions: [], bar: -1.0,
+        insts: [], tlas: Tree { nodes: [], packs: [], bound: Box3.none() }, lights: [], cam, sky: 0, sky_a: sp(0.0), sky_b: sp(0.0),
+        sky_p: sp(0.0), sky_q: v3(0.0, 1.0, 0.0), sky_k: 0.0, vol: 0, vol_p: sp(0.0), vol_d: v3(0.0, 1.0, 0.0), vol_k: 0.0, vol_t: 0.0,
+        hole: v3(0.0, 0.0, 1.0), hole_e: 0.0, hole_s: 0.0, hole_w: 0.0,
+        fog: 0.0, fog_col: g3(1.0), haze: 0.0, haze_a: sp(0.0), haze_b: sp(0.0), t: 0.0, view_mode: 0, view_next: 0, wipe: 2.0, clamp: 12.0, bounces: 4, effort: 1.0,
+    }
+}
+
+priv fn inst_box(b: Box3, x: Xf) -> Box3 {
+    let c = (b.lo + b.hi) * sp(0.5)
+    let h = (b.hi - b.lo) * sp(0.5)
+    let p = xf_pt(x, c)
+    let e = vabs(x.x) * sp(vx(h)) + vabs(x.y) * sp(vy(h)) + vabs(x.z) * sp(vz(h))
+    Box3 { lo: p - e, hi: p + e }
+}
+/// Builds the top level tree. Call after the last instance is placed.
+pub fn Stage.seal(mut s: Stage, w: World) {
+    let boxes: Vec<Box3> = Vec.with_capacity<Box3>(s.insts.len())
+    for i in s.insts {
+        let b = w.blas[i.mesh.to_u64()].tree.bound
+        let a = inst_box(b, i.x0)
+        boxes.push(if i.moving { a.join(inst_box(b, i.x1)) } else { a })
+    }
+    s.tlas = Tree.build(boxes)
+}
+
+@inline(always) priv fn blend_xf(a: Xf, b: Xf, t: f32) -> Xf { Xf { x: mix3(a.x, b.x, t), y: mix3(a.y, b.y, t), z: mix3(a.z, b.z, t), t: mix3(a.t, b.t, t) } }
+@inline(always) pub fn Inst.at(i: Inst, time: f32) -> Xf { if i.moving { blend_xf(i.x0, i.x1, time) } else { i.x0 } }
+
+pub const CAMERA_RAY: u32 = 1
+pub const SHADOW_RAY: u32 = 2
+pub const BOUNCE_RAY: u32 = 4
+
+/// Finds the closest hit (or, for shadow rays, any hit) nearer than `h.t`.
+pub fn cast(w: World, s: Stage, o: simd<f32, 4>, d: simd<f32, 4>, time: f32, kind: u32, mut h: Hit) -> bool {
+    if s.tlas.nodes.len() == 0 { return false }
+    let r = widen(o, d)
+    let st: [u32; 96] = [0u32; 96]
+    let sd: [f32; 96] = [0.0f32; 96]
+    let top: u64 = 1
+    let found = false
+    let any = kind == SHADOW_RAY
+    while top > 0 {
+        top -= 1
+        if sd[top] >= h.t { continue }
+        let k = st[top]
+        if k & LEAF == 0 {
+            top = visit(s.tlas.nodes[k.to_u64()], r, h.t, mut st, mut sd, top)
+            continue
+        }
+        let pack = s.tlas.packs[(k & 0x7fffffff).to_u64()]
+        for j in 0u64..4 {
+            let id = pack[j]
+            if id == NONE { break }
+            let i = s.insts[id.to_u64()]
+            if i.mask & kind == 0 { continue }
+            let inv = if i.moving { inverse(blend_xf(i.x0, i.x1, time)) } else { i.inv }
+            if Blas.hit(w.blas[i.mesh.to_u64()], xf_pt(inv, o), xf_dir(inv, d), mut h, id, any) {
+                found = true
+                if any { return true }
+            }
+        }
+    }
+    found
+}

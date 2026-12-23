@@ -1,0 +1,9 @@
+Package {
+    name: "elevator"
+    version: "1.0.0"
+    entry: "elevator.main"
+    deps: [
+        Dep { name: "image", source: .Blood },
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+    ]
+}

@@ -1,0 +1,284 @@
+/// The supporting cast: one pigeon, feather by feather, and one duck.
+namespace elevator
+
+/// Nearest point parameter on the line a pigeon is built around, beak to tail, and the flow of
+/// its plumage there.
+const SPINE: [(f32, f32, f32); 7] = [(0.0f32, 0.302f32, 0.165f32), (0.0, 0.318, 0.118), (0.0, 0.290, 0.090), (0.0, 0.225, 0.075), (0.0, 0.172, 0.020), (0.0, 0.140, -0.080), (0.0, 0.095, -0.240)]
+priv fn spine_at(p: simd<f32, 4>) -> (f32, simd<f32, 4>) {
+    let best: f32 = 9.0
+    let at: f32 = 0.0
+    let dir = v3(0.0, 0.0, -1.0)
+    for i in 0u64..6 {
+        let (ax, ay, az) = SPINE[i]
+        let (bx, by, bz) = SPINE[i + 1]
+        let a = v3(ax, ay, az)
+        let d = v3(bx, by, bz) - a
+        let t = sat(dot(p - a, d) / dot(d, d))
+        let e = len(p - a - d * sp(t))
+        if e < best {
+            best = e
+            at = i.to_f32() + t
+            dir = norm(d)
+        }
+    }
+    (at, dir)
+}
+
+pub struct PigeonShape { mat: u32 }
+impl Sdf for PigeonShape {
+    fn dist(s: Self, p: simd<f32, 4>) -> f32 {
+        let _ = s.mat
+        let q = v3(fabs(vx(p)), vy(p), vz(p))
+        // the body hangs at an angle
+        let b = spin(p - v3(0.0, 0.168, 0.0), v3(1.0, 0.0, 0.0), 0.33)
+        let d = sd_egg(b, sp(0.0), v3(0.061, 0.063, 0.112))
+        d = smin(d, sd_egg(p, v3(0.0, 0.188, 0.062), v3(0.050, 0.052, 0.046)), 0.030)
+        d = smin(d, sd_cap(p, v3(0.0, 0.215, 0.070), v3(0.0, 0.300, 0.100), 0.040, 0.0225), 0.022)
+        d = smin(d, sd_egg(p, v3(0.0, 0.316, 0.112), v3(0.0205, 0.0215, 0.0270)), 0.010)
+        d = smin(d, sd_cap(p, v3(0.0, 0.140, -0.080), v3(0.0, 0.112, -0.170), 0.034, 0.012), 0.030)
+        // folded wings
+        let w = spin(q - v3(0.050, 0.178, -0.018), v3(1.0, 0.0, 0.0), 0.36)
+        d = smin(d, sd_egg(w, sp(0.0), v3(0.019, 0.046, 0.112)), 0.008)
+        // brow and eye socket
+        d = smin(d, sd_ball(q, v3(0.0165, 0.3225, 0.121), 0.0068), 0.006)
+        d
+    }
+    fn mat(s: Self, p: simd<f32, 4>) -> u32 { s.mat }
+}
+
+@derive(Copy)
+struct Feather { x: Xf, mesh: u32, head: f32, seed: u32, tint: simd<f32, 4> }
+pub struct Pigeon { skin: Vec<f32>, bent: f32, body: u32, face: u32, eye: u32, legs: u32, feathers: Vec<Feather> }
+
+/// One vane: x runs from -1 to 1 across, y from 0 to 1 along.
+priv fn vane(zone: f32, tip: f32, mat: u32) -> Mesh {
+    let m = Mesh.new()
+    let nx: u32 = 6
+    let ny: u32 = 9
+    for j in 0..ny + 1 {
+        let v = j.to_f32() / ny.to_f32()
+        let w = std.f32.pow(fmax((std.f32.pow(v, tip) * PI).sin(), 0.0), 0.62) * 0.5 + 0.02
+        for i in 0..nx + 1 {
+            let u = 2.0 * i.to_f32() / nx.to_f32() - 1.0
+            let _ = m.vert(v3(u * w, v, 0.20 * (0.30 * v - 0.55 * v * v) - 0.30 * w * u * u), v3(0.0, 0.0, 1.0))
+        }
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            let a = j * (nx + 1) + i
+            m.quad(a, a + 1, a + nx + 2, a + nx + 1, mat)
+        }
+    }
+    m.renormal()
+    for j in 0..ny + 1 { for i in 0..nx + 1 { m.rest[(j * (nx + 1) + i).to_u64()] = v3(2.0 * i.to_f32() / nx.to_f32() - 1.0, j.to_f32() / ny.to_f32(), zone) } }
+    m
+}
+
+pub fn Pigeon.build(mut w: World, fine: f32) -> Pigeon needs { std.tasks.Tasks } {
+    let down = w.paint(dye(0.075, 0.082, 0.095, 0.9))
+    let plume = w.paint(Paint { kind: PLUME, ..dye(0.33, 0.36, 0.41, 0.6) })
+    let horn = w.paint(Paint { coat: 0.4, ..dye(0.045, 0.040, 0.042, 0.42) })
+    let cere = w.paint(Paint { kind: CONCRETE, scale: 90.0, ..dye(0.74, 0.71, 0.68, 0.7) })
+    let pink = w.paint(Paint { kind: LEATHER, scale: 6.0, ..dye(0.52, 0.12, 0.10, 0.5) })
+    let bird = w.paint(Paint { kind: BIRDEYE, ..dye(1.0, 0.5, 0.1, 0.3) })
+    let shape = PigeonShape { mat: down }
+    let body = sculpt(shape, v3(-0.10, 0.06, -0.21), v3(0.10, 0.36, 0.17), 0.0024 / fine)
+
+    let small = w.put(vane(0.55, 0.85, plume))
+    let oily = w.put(vane(1.0, 0.85, plume))
+    let plain = w.put(vane(0.0, 0.85, plume))
+    let quill = w.put(vane(0.0, 0.62, plume))
+
+    let fs: Vec<Feather> = []
+    let cdf: Vec<f32> = []
+    let sum: f32 = 0.0
+    for t in body.tris {
+        let a = body.pos[t.a.to_u64()]
+        let (s, _) = spine_at(a)
+        // more, smaller feathers toward the head
+        sum += len(cross(body.pos[t.b.to_u64()] - a, body.pos[t.c.to_u64()] - a)) * mix(9.0, 1.0, smooth(1.6, 4.2, s))
+        cdf.push(sum)
+    }
+    let count: u32 = 8200
+    for i in 0..count {
+        let x = (i.to_f32() + rnd(i, 1)) / count.to_f32() * sum
+        let lo: u64 = 0
+        let hi: u64 = cdf.len() - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cdf[mid] < x { lo = mid + 1 } else { hi = mid }
+        }
+        let t = body.tris[lo]
+        let u = rnd(i, 2).sqrt()
+        let v = rnd(i, 3)
+        let p = body.pos[t.a.to_u64()] * sp(1.0 - u) + body.pos[t.b.to_u64()] * sp(u * (1.0 - v)) + body.pos[t.c.to_u64()] * sp(u * v)
+        let n = sdf_normal(shape, p, 0.0015)
+        let (s, f) = spine_at(p)
+        // bare around the eye and the beak
+        let q = v3(fabs(vx(p)), vy(p), vz(p))
+        if len(q - v3(0.0215, 0.3205, 0.1235)) < 0.0076 || (vz(p) > 0.1345 && fabs(vx(p)) < 0.012 && vy(p) < 0.322) { continue }
+        let wing = fabs(vx(p)) > 0.052 && s > 3.4
+        let flow = if wing { norm(v3(0.0, -0.34, -1.0)) } else { f }
+        flow = norm(flow - n * sp(dot(flow, n)) + rnd_dir(i, 7) * sp(0.10))
+        let long = if wing { mix(0.020, 0.034, smooth(0.04, -0.09, vz(p))) } else { mix(0.0058, 0.026, smooth(1.0, 4.4, s)) }
+        long *= 0.85 + 0.3 * rnd(i, 8)
+        let wide = long * (if wing { 0.72 } else { 0.62 })
+        let y = norm(flow + n * sp(0.17 + 0.10 * rnd(i, 9)))
+        let z = norm(n - y * sp(dot(n, y)))
+        let zone = if s < 1.55 { small } else if s < 3.25 && !wing { oily } else { plain }
+        // blue-grey head, mauve breast, pale back, two dark bars across the wing
+        let bar = wing && (fabs(vz(p) + 0.062 + 0.10 * (vy(p) - 0.17)) < 0.0085 || fabs(vz(p) + 0.105 + 0.10 * (vy(p) - 0.17)) < 0.0095)
+        let c = if bar { v3(0.09, 0.09, 0.10) } else if wing { v3(1.10, 1.10, 1.10) } else if s < 1.6 { v3(0.42, 0.46, 0.54) } else if s < 3.3 { v3(0.40, 0.42, 0.46) } else if vy(n) < 0.2 && vz(p) > -0.03 { v3(0.85, 0.70, 0.76) } else { v3(0.95, 0.97, 1.0) }
+        let xf = Xf { x: cross(y, z) * sp(wide), y: y * sp(long), z: z * sp(long), t: p + n * sp(0.0003) - y * sp(long * 0.25) }
+        fs.push(Feather { x: xf, mesh: zone, head: smooth(3.1, 1.7, s), seed: i, tint: c * sp(0.88 + 0.24 * rnd(i, 10)) })
+    }
+    // flight feathers folded along each side, then the tail
+    for side in 0u32..2 {
+        let k: f32 = if side == 0 { 1.0 } else { -1.0 }
+        for i in 0u32..11 {
+            let u = i.to_f32() / 10.0
+            let a = v3(k * (0.062 - 0.012 * u), mix(0.128, 0.190, u), -0.030 - 0.030 * u)
+            let b = v3(k * (0.030 - 0.012 * u), mix(0.092, 0.142, u), -0.205 + 0.030 * u)
+            let y = b - a
+            let n = norm(v3(k, 0.42, 0.0))
+            let z = norm(n - y * sp(dot(n, y) / dot(y, y)))
+            fs.push(Feather { x: Xf { x: cross(norm(y), z) * sp(0.026), y, z: z * sp(0.035), t: a + n * sp(0.0012 * i.to_f32()) }, mesh: quill, head: 0.0, seed: 9000 + i, tint: g3(mix(0.16, 0.75, u)) })
+        }
+    }
+    for i in 0u32..12 {
+        let u = i.to_f32() / 11.0 * 2.0 - 1.0
+        let a = v3(u * 0.012, 0.124, -0.110)
+        let b = v3(u * 0.044, 0.088 + 0.004 * u * u, -0.258 + 0.008 * u * u)
+        let y = b - a
+        let n = norm(v3(u * 0.35, 1.0, 0.0))
+        let z = norm(n - y * sp(dot(n, y) / dot(y, y)))
+        fs.push(Feather { x: Xf { x: cross(norm(y), z) * sp(0.030), y, z: z * sp(0.030), t: a + n * sp(0.0008 * i.to_f32()) }, mesh: quill, head: 0.0, seed: 9100 + i, tint: g3(0.55) })
+    }
+
+    // beak, wattle, eyelids
+    let face = Mesh.new()
+    face.tube(xf_id(), [v4(0.0, 0.3125, 0.1300, 0.0072), v4(0.0, 0.3112, 0.1400, 0.0056), v4(0.0, 0.3090, 0.1500, 0.0040), v4(0.0, 0.3055, 0.1590, 0.0026), v4(0.0, 0.3010, 0.1640, 0.0010)], 20, horn)
+    face.tube(xf_id(), [v4(0.0, 0.3065, 0.1310, 0.0056), v4(0.0, 0.3055, 0.1410, 0.0042), v4(0.0, 0.3035, 0.1510, 0.0028), v4(0.0, 0.3015, 0.1585, 0.0010)], 18, horn)
+    for s in 0u32..2 {
+        let k: f32 = if s == 0 { 1.0 } else { -1.0 }
+        face.ball(mul(move_by(k * 0.0036, 0.3165, 0.1385), mul(rot_x(0.35), scale3(0.0040, 0.0034, 0.0068))), 1.0, 28, cere)
+        let e = Mesh.new()
+        e.torus(rot_x(PI * 0.5), 0.0062, 0.0011, 48, 12, cere)
+        e.torus(rot_x(PI * 0.5), 0.0074, 0.0008, 48, 10, cere)
+        face.add(e, aim(v3(k * 0.0212, 0.3205, 0.1235), v3(k * 0.10, 0.3245, 0.150), v3(0.0, 1.0, 0.0)))
+    }
+    let ball = Mesh.new()
+    ball.ball(xf_id(), 0.0066, 48, bird)
+    let legs = Mesh.new()
+    for s in 0u32..2 {
+        let k: f32 = if s == 0 { 1.0 } else { -1.0 }
+        legs.tube(xf_id(), [v4(k * 0.026, 0.115, 0.005, 0.009), v4(k * 0.027, 0.075, -0.002, 0.0050), v4(k * 0.027, 0.040, 0.004, 0.0036), v4(k * 0.027, 0.006, 0.008, 0.0036)], 14, pink)
+        for t in 0u32..4 {
+            let a = if t == 3 { PI } else { (t.to_f32() - 1.0) * 0.55 }
+            let l: f32 = if t == 3 { 0.018 } else { 0.034 }
+            legs.tube(move_by(k * 0.027, 0.0, 0.008), [v4(0.0, 0.007, 0.0, 0.0036), v4(a.sin() * l * 0.5, 0.0055, a.cos() * l * 0.5, 0.0032), v4(a.sin() * l, 0.0028, a.cos() * l, 0.0024)], 10, pink)
+            legs.tube(move_by(k * 0.027, 0.0, 0.008), [v4(a.sin() * l, 0.0034, a.cos() * l, 0.0016), v4(a.sin() * (l + 0.006), 0.0006, a.cos() * (l + 0.006), 0.0003)], 8, horn)
+        }
+    }
+    // the skin lies just under the quills and knows how much of it belongs to the head
+    let skin: Vec<f32> = []
+    for i in 0..body.pos.len() {
+        body.pos[i] = body.pos[i] - body.nrm[i] * sp(0.0010)
+        let (s, _) = spine_at(body.rest[i])
+        body.rest[i] = body.pos[i]
+        skin.push(smooth(3.1, 1.7, s))
+    }
+    Pigeon { skin: move skin, bent: 0.0, body: w.put(move body), face: w.put(move face), eye: w.put(move ball), legs: w.put(move legs), feathers: move fs }
+}
+/// `nod` pitches the head down in radians; `turn` looks aside. Drawn for shutter open `a` and
+/// shutter close `b`.
+pub fn Pigeon.place(mut g: Pigeon, mut w: World, mut st: Stage, a: Xf, b: Xf, nod: f32, turn: f32) {
+    let pivot = v3(0.0, 0.232, 0.070)
+    let bend = mul(move_to(pivot + v3(0.0, 0.0 - 0.016 * nod, 0.014 * nod)), mul(rot_y(turn), mul(rot_x(nod), move_to(sp(0.0) - pivot))))
+    let ha = mul(a, bend)
+    let hb = mul(b, bend)
+    let key = nod + turn * 10.0
+    if key != g.bent {
+        g.bent = key
+        let id = g.body.to_u64()
+        for i in 0..g.skin.len() {
+            let r = w.meshes[id].rest[i]
+            w.meshes[id].pos[i] = mix3(r, xf_pt(bend, r), g.skin[i])
+        }
+        let m = std.mem.replace(mut w.meshes[id], Mesh.new())
+        w.blas[id].refit(m)
+        w.meshes[id] = move m
+    }
+    st.insts.push(put_moving(g.body, a, b))
+    st.insts.push(put_moving(g.legs, a, b))
+    st.insts.push(put_moving(g.face, ha, hb))
+    for s in 0u32..2 {
+        let k: f32 = if s == 0 { 1.0 } else { -1.0 }
+        let e = aim(v3(k * 0.0172, 0.3203, 0.1222), v3(k * 0.10, 0.3245, 0.150), v3(0.0, 1.0, 0.0))
+        st.insts.push(put_moving(g.eye, mul(ha, e), mul(hb, e)))
+    }
+    let moved = nod != 0.0 || turn != 0.0
+    for f in g.feathers {
+        let x = f.x
+        if moved && f.head > 0.0 {
+            let y = mul(bend, x)
+            x = Xf { x: mix3(x.x, y.x, f.head), y: mix3(x.y, y.y, f.head), z: mix3(x.z, y.z, f.head), t: mix3(x.t, y.t, f.head) }
+        }
+        st.insts.push(Inst { seed: f.seed, tint: f.tint, ..put_moving(f.mesh, mul(a, x), mul(b, x)) })
+    }
+}
+
+pub struct DuckShape { yellow: u32 }
+impl Sdf for DuckShape {
+    fn dist(s: Self, p: simd<f32, 4>) -> f32 {
+        let _ = s.yellow
+        let q = v3(fabs(vx(p)), vy(p), vz(p))
+        let d = sd_egg(p, v3(0.0, 0.34, 0.0), v3(0.42, 0.34, 0.56))
+        d = smin(d, sd_egg(p, v3(0.0, 0.46, 0.26), v3(0.33, 0.30, 0.30)), 0.18)
+        d = smin(d, sd_cap(p, v3(0.0, 0.46, -0.38), v3(0.0, 0.70, -0.66), 0.20, 0.050), 0.20)
+        d = smin(d, sd_egg(q, v3(0.37, 0.42, -0.06), v3(0.10, 0.17, 0.30)), 0.05)
+        d = smin(d, sd_egg(q, v3(0.40, 0.50, -0.34), v3(0.05, 0.08, 0.14)), 0.08)
+        d = smin(d, sd_ball(p, v3(0.0, 0.93, 0.24), 0.285), 0.10)
+        d = smax(d, 0.03 - vy(p), 0.06)
+        // the mould seam nobody trimmed
+        d - 0.0022 * gauss(vx(p), 0.004)
+    }
+    fn mat(s: Self, p: simd<f32, 4>) -> u32 {
+        let _ = p
+        s.yellow
+    }
+}
+/// The beak is a part of its own, pressed into the head: two flattened spoons with a smile between them.
+pub struct BeakShape { orange: u32 }
+impl Sdf for BeakShape {
+    fn dist(s: Self, p: simd<f32, 4>) -> f32 {
+        let _ = s.orange
+        let up = sd_egg(p, v3(0.0, 0.885 + 0.10 * sq(vz(p) - 0.52) + 0.35 * vx(p) * vx(p), 0.545), v3(0.155, 0.042, 0.135))
+        let lo = sd_egg(p, v3(0.0, 0.838 + 0.45 * vx(p) * vx(p), 0.520), v3(0.125, 0.032, 0.105))
+        smin(up, lo, 0.012)
+    }
+    fn mat(s: Self, p: simd<f32, 4>) -> u32 {
+        let _ = p
+        s.orange
+    }
+}
+pub struct Duck { body: u32, face: u32 }
+pub fn Duck.build(mut w: World, fine: f32) -> Duck needs { std.tasks.Tasks } {
+    let yellow = w.paint(Paint { coat: 0.85, sheen: 0.15, ..dye(0.92, 0.52, 0.012, 0.40) })
+    let orange = w.paint(Paint { coat: 0.8, ..dye(0.86, 0.15, 0.010, 0.42) })
+    let black = w.paint(Paint { coat: 1.0, ..dye(0.008, 0.008, 0.009, 0.25) })
+    let white = w.paint(Paint { coat: 0.6, ..dye(0.85, 0.85, 0.85, 0.4) })
+    let m = sculpt(DuckShape { yellow }, v3(-0.62, -0.02, -0.82), v3(0.62, 1.30, 0.78), 0.0125 / fine)
+    let e = sculpt(BeakShape { orange }, v3(-0.20, 0.76, 0.38), v3(0.20, 0.96, 0.72), 0.0045 / fine)
+    for s in 0u32..2 {
+        let k: f32 = if s == 0 { 1.0 } else { -1.0 }
+        let x = aim(v3(k * 0.128, 1.015, 0.462), v3(k * 0.30, 1.09, 0.95), v3(0.0, 1.0, 0.0))
+        e.ball(mul(x, scale3(0.052, 0.066, 0.022)), 1.0, 40, black)
+        e.ball(mul(x, mul(move_by(-0.014, 0.024, 0.017), scale3(0.016, 0.019, 0.007))), 1.0, 24, white)
+    }
+    Duck { body: w.put(move m), face: w.put(move e) }
+}
+pub fn Duck.place(d: Duck, mut st: Stage, a: Xf, b: Xf) {
+    st.insts.push(put_moving(d.body, a, b))
+    st.insts.push(put_moving(d.face, a, b))
+}

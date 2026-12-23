@@ -1,0 +1,187 @@
+/// Light sampling. Rectangles are sampled by solid angle (Urena et al. 2013) when they are
+/// close and by area when they are far; lights are picked by their estimated contribution.
+namespace elevator
+
+@derive(Copy)
+priv struct SphRect { x: simd<f32, 4>, y: simd<f32, 4>, z: simd<f32, 4>, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, b0: f32, b1: f32, k: f32, s: f32 }
+
+priv fn sph_rect(l: Light, o: simd<f32, 4>) -> SphRect {
+    let lx = len(l.u)
+    let ly = len(l.v)
+    let x = l.u * sp(1.0 / lx)
+    let y = l.v * sp(1.0 / ly)
+    let z = cross(x, y)
+    let d = l.p - o
+    let z0 = dot(d, z)
+    if z0 > 0.0 {
+        z = sp(0.0) - z
+        z0 = 0.0 - z0
+    }
+    let x0 = dot(d, x) - lx
+    let y0 = dot(d, y) - ly
+    let x1 = x0 + 2.0 * lx
+    let y1 = y0 + 2.0 * ly
+    let n0 = norm(cross(v3(x0, y0, z0), v3(x1, y0, z0)))
+    let n1 = norm(cross(v3(x1, y0, z0), v3(x1, y1, z0)))
+    let n2 = norm(cross(v3(x1, y1, z0), v3(x0, y1, z0)))
+    let n3 = norm(cross(v3(x0, y1, z0), v3(x0, y0, z0)))
+    let g0 = std.f32.acos(clamp(0.0 - dot(n0, n1), -1.0, 1.0))
+    let g1 = std.f32.acos(clamp(0.0 - dot(n1, n2), -1.0, 1.0))
+    let g2 = std.f32.acos(clamp(0.0 - dot(n2, n3), -1.0, 1.0))
+    let g3 = std.f32.acos(clamp(0.0 - dot(n3, n0), -1.0, 1.0))
+    let k = TAU - g2 - g3
+    SphRect { x, y, z, x0, y0, z0, x1, y1, b0: vz(n0), b1: vz(n2), k, s: g0 + g1 - k }
+}
+priv fn SphRect.pick(q: SphRect, o: simd<f32, 4>, p: P2) -> simd<f32, 4> {
+    let au = p.x * q.s + q.k
+    let sn = au.sin()
+    let fu = (au.cos() * q.b0 - q.b1) / (if fabs(sn) < 1.0e-6 { 1.0e-6 } else { sn })
+    let cu = clamp((if fu > 0.0 { 1.0 } else { -1.0 }) / (fu * fu + q.b0 * q.b0).sqrt(), -0.999999, 0.999999)
+    let xu = clamp(0.0 - cu * q.z0 / (1.0 - cu * cu).sqrt(), q.x0, q.x1)
+    let d = (xu * xu + q.z0 * q.z0).sqrt()
+    let h0 = q.y0 / (d * d + q.y0 * q.y0).sqrt()
+    let h1 = q.y1 / (d * d + q.y1 * q.y1).sqrt()
+    let hv = h0 + p.y * (h1 - h0)
+    let yv = if hv * hv < 0.999999 { clamp(hv * d / (1.0 - hv * hv).sqrt(), q.y0, q.y1) } else { q.y1 }
+    o + q.x * sp(xu) + q.y * sp(yv) + q.z * sp(q.z0)
+}
+@inline(always) priv fn near_rect(l: Light, o: simd<f32, 4>) -> bool {
+    let d = l.p - o
+    dot(d, d) < l.area * 12.0 && fabs(dot(d, l.n)) > 0.004
+}
+
+/// Rough share of the light arriving at `p`.
+@inline(always) priv fn weight(l: Light, p: simd<f32, 4>) -> f32 {
+    if l.kind == SUN { return lum(l.e) }
+    let d = p - l.p
+    let d2 = dot(d, d)
+    if l.kind == ORB { return lum(l.e) * l.area / (d2 + l.area * 0.2) }
+    let c = dot(d, l.n)
+    if c <= 0.0 { return 0.0 }
+    // half of the cosine falls away for points far off to the side
+    lum(l.e) * l.area * (c / d2.sqrt() * 0.8 + 0.2) / (d2 + l.area * 0.3)
+}
+
+@derive(Copy)
+pub struct Sampled { w: simd<f32, 4>, dist: f32, e: simd<f32, 4>, pdf: f32 }
+
+/// Chooses a light and a point on it as seen from `p`; `pdf` is per solid angle.
+/// `seen` holds how much of each light the scouts could see from around here.
+pub fn pick_light(s: Stage, seen: [f32], p: simd<f32, 4>, k: f32, q: P2) -> Sampled {
+    let none = Sampled { w: sp(0.0), dist: 0.0, e: sp(0.0), pdf: 0.0 }
+    let ws: [f32; 24] = [0.0f32; 24]
+    let sum: f32 = 0.0
+    let n = umin(s.lights.len(), 24)
+    for i in 0..n {
+        ws[i] = weight(s.lights[i], p) * seen[i]
+        sum += ws[i]
+    }
+    if sum <= 0.0 { return none }
+    let r = k * sum
+    let i: u64 = 0
+    while i + 1 < n && r >= ws[i] {
+        r -= ws[i]
+        i += 1
+    }
+    let l = s.lights[i]
+    let pk = ws[i] / sum
+    if pk <= 0.0 { return none }
+    if l.kind == SUN {
+        let f = frame(l.n)
+        let d = disk(q)
+        return Sampled { w: norm(l.n + f.x * sp(d.x * l.r) + f.y * sp(d.y * l.r)), dist: FAR, e: l.e, pdf: pk }
+    }
+    if l.kind == ORB {
+        let d = l.p - p
+        let d2 = dot(d, d)
+        let s2 = clamp(l.r * l.r / d2, 0.0, 0.9999)
+        let cm = (1.0 - s2).sqrt()
+        let om = if s2 < 1.0e-3 { s2 * 0.5 } else { 1.0 - cm }
+        let c = 1.0 - q.x * om
+        let sn = fmax(0.0, 1.0 - c * c).sqrt()
+        let f = frame(norm(d))
+        let w = f.x * sp(sn * (TAU * q.y).cos()) + f.y * sp(sn * (TAU * q.y).sin()) + f.z * sp(c)
+        return Sampled { w, dist: fmax(d2.sqrt() - l.r, 0.0), e: l.e, pdf: pk / (TAU * om) }
+    }
+    if near_rect(l, p) {
+        let r = sph_rect(l, p)
+        if r.s > 1.0e-4 {
+            let d = r.pick(p, q) - p
+            let ds = len(d)
+            return Sampled { w: d * sp(1.0 / ds), dist: ds, e: l.e, pdf: pk / r.s }
+        }
+    }
+    let d = l.p + l.u * sp(2.0 * q.x - 1.0) + l.v * sp(2.0 * q.y - 1.0) - p
+    let d2 = dot(d, d)
+    let ds = d2.sqrt()
+    let w = d * sp(1.0 / ds)
+    let c = 0.0 - dot(w, l.n)
+    if c <= 1.0e-4 { return none }
+    Sampled { w, dist: ds, e: l.e, pdf: pk * d2 / (l.area * c) }
+}
+/// The density with which `pick_light` would have chosen direction `w` toward light `i`.
+pub fn light_pdf(s: Stage, seen: [f32], p: simd<f32, 4>, i: u64, w: simd<f32, 4>, dist: f32) -> f32 {
+    let sum: f32 = 0.0
+    let n = umin(s.lights.len(), 24)
+    for j in 0..n { sum += weight(s.lights[j], p) * seen[j] }
+    let l = s.lights[i]
+    let pk = weight(l, p) * seen[i] / fmax(sum, 1.0e-20)
+    if l.kind == ORB {
+        let d = l.p - p
+        let s2 = clamp(l.r * l.r / dot(d, d), 0.0, 0.9999)
+        return pk / (TAU * (if s2 < 1.0e-3 { s2 * 0.5 } else { 1.0 - (1.0 - s2).sqrt() }))
+    }
+    if near_rect(l, p) {
+        let r = sph_rect(l, p)
+        if r.s > 1.0e-4 { return pk / r.s }
+    }
+    let c = 0.0 - dot(w, l.n)
+    if c <= 1.0e-4 { 0.0 } else { pk * dist * dist / (l.area * c) }
+}
+/// Nearest visible light surface along a ray, if closer than `t`.
+pub fn hit_light(s: Stage, o: simd<f32, 4>, d: simd<f32, 4>, t: f32, camera: bool) -> (u64, f32) {
+    let best: u64 = 99
+    let bt = t
+    for i in 0..umin(s.lights.len(), 24) {
+        let l = s.lights[i]
+        if l.kind == SUN || (camera && !l.show) { continue }
+        if l.kind == ORB {
+            let q = o - l.p
+            let b = dot(q, d)
+            let c = dot(q, q) - l.r * l.r
+            let h = b * b - c
+            if h <= 0.0 { continue }
+            let x = 0.0 - b - h.sqrt()
+            if x > 1.0e-4 && x < bt {
+                bt = x
+                best = i
+            }
+            continue
+        }
+        let c = dot(d, l.n)
+        if c >= -1.0e-6 { continue }
+        let x = dot(l.p - o, l.n) / c
+        if x <= 1.0e-4 || x >= bt { continue }
+        let q = o + d * sp(x) - l.p
+        if fabs(dot(q, l.u)) <= dot(l.u, l.u) && fabs(dot(q, l.v)) <= dot(l.v, l.v) {
+            bt = x
+            best = i
+        }
+    }
+    (best, bt)
+}
+
+/// What a set of scout rays learned about which lights matter where: one row of 24 shares per
+/// tile of the picture, then a row for everything that is reached by bouncing.
+pub struct Scout { w: u32, h: u32, seen: Vec<f32> }
+pub const MAX_LIGHTS: u64 = 24
+@inline(always) pub fn Scout.tile(s: Scout, u: f32, v: f32) -> [f32] {
+    let x = umin(clamp(u * s.w.to_f32(), 0.0, 4096.0).to_u64(), (s.w - 1).to_u64())
+    let y = umin(clamp(v * s.h.to_f32(), 0.0, 4096.0).to_u64(), (s.h - 1).to_u64())
+    let a = (y * s.w.to_u64() + x) * MAX_LIGHTS
+    s.seen.view_of()[a..a + MAX_LIGHTS]
+}
+@inline(always) pub fn Scout.rest(s: Scout) -> [f32] {
+    let a = (s.w * s.h).to_u64() * MAX_LIGHTS
+    s.seen.view_of()[a..a + MAX_LIGHTS]
+}

@@ -1,0 +1,129 @@
+/// Things that belong in an office and nowhere else.
+namespace elevator
+
+pub struct Office { chair: u32, desk: u32, monitor: u32, printer: u32, sheet: u32, sheet_flat: u32, cabinet: u32, mug: u32, bin: u32, screen: u32, paper: u32, lens: u32 }
+
+/// A slightly curled sheet of A4 lying in x/z.
+priv fn sheet_mesh(curl: f32, mat: u32) -> Mesh {
+    let m = Mesh.new()
+    m.plate(xf_id(), 0.105, 0.1485, 8, 12, mat)
+    for i in 0..m.pos.len() {
+        let p = m.pos[i]
+        m.pos[i] = v3(vx(p), curl * (sq(vz(p) / 0.15) * 0.05 + 0.02 * (vx(p) * 22.0 + vz(p) * 9.0).sin()), vz(p) * (1.0 - 0.1 * curl))
+    }
+    m.renormal()
+    m
+}
+
+pub fn Office.build(mut w: World) -> Office {
+    let black = w.paint(dye(0.020, 0.020, 0.022, 0.48))
+    let mesh_cloth = w.paint(Paint { kind: KNIT, sheen: 0.2, ..dye(0.030, 0.032, 0.038, 0.9) })
+    let chrome = w.paint(metal(0.70, 0.69, 0.67, 0.13))
+    let grey = w.paint(Paint { kind: ENAMEL, ..dye(0.52, 0.52, 0.50, 0.42) })
+    let dark = w.paint(Paint { kind: ENAMEL, ..dye(0.070, 0.074, 0.080, 0.40) })
+    let oak = w.paint(Paint { kind: WOOD, base2: v3(0.24, 0.135, 0.065), axis: 0, coat: 0.2, ..dye(0.42, 0.27, 0.15, 0.45) })
+    let paper = w.paint(Paint { kind: PAPER, ..dye(0.84, 0.84, 0.82, 0.85) })
+    let white = w.paint(Paint { coat: 0.8, ..dye(0.78, 0.77, 0.74, 0.35) })
+    let screen = w.paint(Paint { emit: v3(0.35, 0.75, 1.6), coat: 1.0, ..dye(0.01, 0.01, 0.015, 0.2) })
+    let green = w.paint(glowing(0.4, 9.0, 1.2))
+    let coffee = w.paint(Paint { coat: 1.0, ..dye(0.020, 0.008, 0.003, 0.2) })
+
+    // the chair: five legs on castors, a gas column, a padded seat, a bowed back
+    let c = Mesh.new()
+    for i in 0u32..5 {
+        let a = TAU * i.to_f32() / 5.0
+        let r = rot_y(a)
+        c.tube(r, [v4(0.03, 0.105, 0.0, 0.020), v4(0.12, 0.100, 0.0, 0.019), v4(0.24, 0.080, 0.0, 0.015), v4(0.31, 0.068, 0.0, 0.013)], 14, chrome)
+        c.cyl(mul(r, move_by(0.31, 0.055, 0.0)), 0.006, 0.018, 0.001, 12, chrome)
+        for s in 0u32..2 { c.cyl(mul(r, mul(move_by(0.318, 0.028, s.to_f32() * 0.026 - 0.013), rot_x(PI * 0.5))), 0.028, 0.0085, 0.004, 28, black) }
+        c.rbox(mul(r, move_by(0.316, 0.046, 0.0)), 0.026, 0.012, 0.022, 0.008, black)
+    }
+    c.cyl(move_by(0.0, 0.11, 0.0), 0.040, 0.035, 0.008, 32, black)
+    c.cyl(move_by(0.0, 0.22, 0.0), 0.025, 0.09, 0.003, 32, black)
+    c.cyl(move_by(0.0, 0.33, 0.0), 0.014, 0.07, 0.002, 24, chrome)
+    c.rbox(move_by(0.0, 0.405, 0.0), 0.11, 0.018, 0.10, 0.010, black)
+    c.tube(xf_id(), [v4(0.10, 0.40, 0.04, 0.005), v4(0.20, 0.395, 0.05, 0.005), v4(0.27, 0.392, 0.05, 0.009)], 10, black)
+    let seat = Mesh.new()
+    seat.rbox(xf_id(), 0.245, 0.042, 0.235, 0.040, mesh_cloth)
+    c.rbox(move_by(0.0, 0.428, 0.0), 0.235, 0.010, 0.225, 0.008, black)
+    c.add(seat, move_by(0.0, 0.468, 0.0))
+    // the back is a bent plate built from a grid
+    let bk = Mesh.new()
+    let nu: u32 = 14
+    let nv: u32 = 18
+    for side in 0u32..2 {
+        let base = bk.pos.len().to_u32()
+        let off: f32 = if side == 0 { 0.026 } else { -0.018 }
+        for i in 0..nu + 1 {
+            for j in 0..nv + 1 {
+                let u = 2.0 * i.to_f32() / nu.to_f32() - 1.0
+                let v = j.to_f32() / nv.to_f32()
+                let wide = 0.225 * (1.0 - 0.22 * std.f32.pow(v, 3.0)) * (0.80 + 0.20 * smooth(0.0, 0.25, v))
+                let e = fmax(std.f32.pow(fabs(u), 5.0), std.f32.pow(fabs(2.0 * v - 1.0), 7.0))
+                let z = -0.235 - 0.10 * v + 0.05 * u * u + 0.045 * (v * PI * 1.1).sin() + off * (1.0 - e)
+                let _ = bk.vert(v3(u * wide, 0.60 + v * 0.52, z), v3(0.0, 0.0, 1.0))
+            }
+        }
+        for i in 0..nu {
+            for j in 0..nv {
+                let a = base + i * (nv + 1) + j
+                if side == 0 { bk.quad(a, a + nv + 1, a + nv + 2, a + 1, mesh_cloth) } else { bk.quad(a, a + 1, a + nv + 2, a + nv + 1, black) }
+            }
+        }
+    }
+    bk.renormal()
+    c.add(bk, xf_id())
+    c.tube(xf_id(), [v4(0.0, 0.405, -0.08, 0.020), v4(0.0, 0.41, -0.22, 0.020), v4(0.0, 0.47, -0.285, 0.019), v4(0.0, 0.62, -0.285, 0.018), v4(0.0, 0.80, -0.275, 0.014)], 14, black)
+    for s in 0u32..2 {
+        let k: f32 = if s == 0 { 1.0 } else { -1.0 }
+        c.tube(xf_id(), [v4(k * 0.10, 0.41, 0.0, 0.013), v4(k * 0.25, 0.415, 0.0, 0.013), v4(k * 0.285, 0.46, 0.0, 0.013), v4(k * 0.285, 0.66, 0.0, 0.013)], 12, black)
+        c.rbox(move_by(k * 0.285, 0.672, 0.02), 0.035, 0.014, 0.125, 0.012, black)
+    }
+
+    let d = Mesh.new()
+    d.rbox(move_by(0.0, 0.725, 0.0), 0.80, 0.014, 0.40, 0.004, oak)
+    for i in 0u32..4 { d.rbox(move_by(if i & 1 == 0 { -0.74 } else { 0.74 }, 0.355, if i < 2 { -0.34 } else { 0.34 }), 0.022, 0.355, 0.022, 0.003, grey) }
+    d.rbox(move_by(0.0, 0.66, -0.34), 0.72, 0.03, 0.012, 0.002, grey)
+    d.rbox(move_by(0.52, 0.40, 0.0), 0.20, 0.28, 0.32, 0.005, grey)
+    for i in 0u32..3 { d.rbox(move_by(0.52, 0.58 - i.to_f32() * 0.18, 0.325), 0.185, 0.082, 0.008, 0.004, grey) }
+
+    let mo = Mesh.new()
+    mo.rbox(move_by(0.0, 0.33, 0.0), 0.31, 0.185, 0.012, 0.006, black)
+    mo.rbox(move_by(0.0, 0.333, 0.0122), 0.300, 0.172, 0.0008, 0.0, screen)
+    mo.rbox(move_by(0.0, 0.12, -0.02), 0.022, 0.12, 0.008, 0.004, black)
+    mo.rbox(move_by(0.0, 0.006, 0.0), 0.12, 0.006, 0.09, 0.004, black)
+
+    // a multifunction printer, the most determined machine in the building
+    let p = Mesh.new()
+    p.rbox(move_by(0.0, 0.10, 0.0), 0.26, 0.10, 0.23, 0.014, grey)
+    p.rbox(move_by(0.0, 0.085, 0.233), 0.235, 0.052, 0.008, 0.004, dark)
+    p.rbox(move_by(0.0, 0.095, 0.243), 0.06, 0.010, 0.006, 0.004, grey)
+    p.rbox(move_by(-0.225, 0.275, 0.0), 0.035, 0.080, 0.23, 0.012, grey)
+    p.rbox(move_by(0.225, 0.275, 0.0), 0.035, 0.080, 0.23, 0.012, grey)
+    p.rbox(move_by(0.0, 0.275, -0.15), 0.22, 0.080, 0.08, 0.008, grey)
+    p.rbox(mul(move_by(0.0, 0.212, 0.06), rot_x(-0.10)), 0.185, 0.006, 0.15, 0.003, dark)
+    p.rbox(move_by(0.0, 0.250, -0.065), 0.185, 0.018, 0.010, 0.002, black)
+    p.rbox(move_by(0.0, 0.385, 0.0), 0.262, 0.030, 0.232, 0.012, grey)
+    p.rbox(move_by(0.0, 0.440, -0.02), 0.255, 0.024, 0.205, 0.014, dark)
+    p.rbox(mul(move_by(0.115, 0.398, 0.265), rot_x(-0.55)), 0.125, 0.010, 0.045, 0.006, dark)
+    p.rbox(mul(move_by(0.085, 0.4085, 0.267), rot_x(-0.55)), 0.060, 0.0010, 0.030, 0.0, screen)
+    for i in 0u32..6 { p.cyl(mul(move_by(0.170 + (i % 3).to_f32() * 0.022, 0.402 - (i / 3).to_f32() * 0.012, 0.257 + (i / 3).to_f32() * 0.020), rot_x(-0.55)), 0.0065, 0.010, 0.002, 16, if i == 5 { green } else { grey }) }
+    p.rbox(move_by(-0.19, 0.395, 0.234), 0.012, 0.004, 0.003, 0.001, green)
+
+    let cb = Mesh.new()
+    cb.rbox(move_by(0.0, 0.66, 0.0), 0.23, 0.66, 0.30, 0.006, grey)
+    for i in 0u32..4 {
+        cb.rbox(move_by(0.0, 0.17 + i.to_f32() * 0.325, 0.303), 0.215, 0.153, 0.008, 0.004, grey)
+        cb.rbox(move_by(0.0, 0.22 + i.to_f32() * 0.325, 0.316), 0.05, 0.008, 0.006, 0.004, chrome)
+    }
+    let mg = Mesh.new()
+    mg.lathe(xf_id(), [P2 { x: 0.0, y: 0.004 }, P2 { x: 0.034, y: 0.004 }, P2 { x: 0.036, y: 0.0 }, P2 { x: 0.040, y: 0.003 }, P2 { x: 0.041, y: 0.010 }, P2 { x: 0.041, y: 0.092 }, P2 { x: 0.0400, y: 0.0945 }, P2 { x: 0.0385, y: 0.0945 }, P2 { x: 0.0375, y: 0.092 }, P2 { x: 0.0375, y: 0.010 }, P2 { x: 0.0, y: 0.008 }], 56, white)
+    mg.lathe(xf_id(), [P2 { x: 0.0374, y: 0.078 }, P2 { x: 0.0, y: 0.078 }], 40, coffee)
+    mg.tube(xf_id(), [v4(0.039, 0.076, 0.0, 0.0055), v4(0.056, 0.077, 0.0, 0.0055), v4(0.068, 0.066, 0.0, 0.0055), v4(0.070, 0.048, 0.0, 0.0055), v4(0.062, 0.030, 0.0, 0.0055), v4(0.039, 0.020, 0.0, 0.0055)], 14, white)
+    let bn = Mesh.new()
+    bn.lathe(xf_id(), [P2 { x: 0.0, y: 0.0 }, P2 { x: 0.11, y: 0.0 }, P2 { x: 0.145, y: 0.34 }, P2 { x: 0.150, y: 0.345 }, P2 { x: 0.140, y: 0.342 }, P2 { x: 0.106, y: 0.01 }, P2 { x: 0.0, y: 0.01 }], 40, dark)
+    Office {
+        chair: w.put(move c), desk: w.put(move d), monitor: w.put(move mo), printer: w.put(move p), sheet: w.put(sheet_mesh(1.0, paper)), sheet_flat: w.put(sheet_mesh(0.12, paper)),
+        cabinet: w.put(move cb), mug: w.put(move mg), bin: w.put(move bn), screen, paper, lens: green,
+    }
+}

@@ -1,0 +1,211 @@
+/// Sounds made from nothing: bells, blips, booms, wind, voids and one unfinished build.
+namespace elevator
+
+/// White noise in [-1, 1], addressable by sample so it is the same on every run.
+priv fn hiss(i: u64, salt: u32) -> f32 { rnd(i.to_u32(), salt) * 2.0 - 1.0 }
+
+/// A struck bar: partials with their own decay. The lift's DING.
+pub fn bell(hz: f32, secs: f32) -> Clip {
+    let c = Clip.silent(secs)
+    let part: [(f32, f32, f32); 6] = [(1.0f32, 1.0f32, 1.0f32), (2.003, 0.42, 0.72), (2.76, 0.30, 0.40), (4.07, 0.12, 0.26), (5.42, 0.16, 0.16), (8.90, 0.07, 0.07)]
+    for i in 0..c.frames() {
+        let t = i.to_f32() / SPS
+        let on = sat(t / 0.0012)
+        let l: f32 = 0.0
+        let r: f32 = 0.0
+        for p in part {
+            let e = p.1 * (0.0 - t * 5.2 / (secs * p.2)).exp()
+            l += e * (t * hz * p.0 * TAU).sin()
+            r += e * (t * hz * p.0 * 1.0009 * TAU + 0.4).sin()
+        }
+        let knock = hiss(i, 71) * (0.0 - t * 900.0).exp() * 0.35
+        c.s[i * 2] = (l + knock) * on
+        c.s[i * 2 + 1] = (r + knock) * on
+    }
+    c
+}
+
+/// A computer being pleased with itself: two soft marimba notes, the second a fourth higher.
+pub fn notify(lo: f32, hi: f32) -> Clip {
+    let c = Clip.silent(1.1)
+    for i in 0..c.frames() {
+        let t = i.to_f32() / SPS
+        let y: f32 = 0.0
+        for (at, hz, g) in [(0.0f32, lo, 0.8f32), (0.115, hi, 1.0)] {
+            let u = t - at
+            if u < 0.0 { continue }
+            let on = sat(u / 0.004)
+            let idx = 1.6 * (0.0 - u * 26.0).exp()
+            y += g * on * ((u * hz * TAU + idx * (u * hz * 3.0 * TAU).sin()).sin() * (0.0 - u * 6.5).exp() + 0.25 * (u * hz * 2.0 * TAU).sin() * (0.0 - u * 11.0).exp())
+        }
+        c.s[i * 2] = y
+        c.s[i * 2 + 1] = y
+    }
+    c
+}
+
+/// A short tone with a click at the front: counter ticks, keypad beeps, terminal lines.
+pub fn blip(hz: f32, to: f32, secs: f32, edge: f32) -> Clip {
+    let c = Clip.silent(secs)
+    let ph: f32 = 0.0
+    for i in 0..c.frames() {
+        let t = i.to_f32() / SPS
+        let x = t / secs
+        ph = (ph + mix(hz, to, x) / SPS).fract()
+        let s = (ph * TAU).sin()
+        let y = mix(s, if s > 0.0 { 0.7 } else { -0.7 }, edge) * sat(t / 0.0008) * sq(1.0 - x) + hiss(i, 5) * (0.0 - t * 1400.0).exp() * 0.5
+        c.s[i * 2] = y
+        c.s[i * 2 + 1] = y
+    }
+    c
+}
+
+/// The low end of an impact: a falling sine pushed into saturation, with the floor breaking on top.
+pub fn slam(from: f32, to: f32, secs: f32, drive: f32, grit: f32) -> Clip {
+    let c = Clip.silent(secs)
+    let ph: f32 = 0.0
+    let fl = audio.CytomicSvf.new(420.0, 0.7071)
+    let fr = fl
+    for i in 0..c.frames() {
+        let t = i.to_f32() / SPS
+        let x = t / secs
+        let hz = to + (from - to) * (0.0 - t * 14.0).exp()
+        ph = (ph + hz / SPS).fract()
+        let body = shape((ph * TAU).sin() * drive * (0.0 - x * 4.6).exp()) * sat(t / 0.0015) * sat((1.0 - x) * 8.0)
+        let e = grit * (0.0 - t * 9.0).exp() + 0.25 * grit * (0.0 - t * 2.2).exp()
+        let cut = 160.0 + 5200.0 * (0.0 - t * 20.0).exp()
+        if i & 31 == 0 {
+            fl.set_params(cut, 0.7071)
+            fr.set_params(cut, 0.7071)
+        }
+        c.s[i * 2] = body + fl.step(.LowPass, hiss(i, 11)) * e
+        c.s[i * 2 + 1] = body + fr.step(.LowPass, hiss(i, 12)) * e
+    }
+    c
+}
+pub fn shape(x: f32) -> f32 { x / (1.0 + x * x).sqrt() }
+
+/// Filtered air: a band of noise whose centre moves from one pitch to another while gusts push it about.
+pub fn wind(secs: f32, from: f32, to: f32, q: f32, gust: f32, seed: u32) -> Clip {
+    let c = Clip.silent(secs)
+    let a = audio.CytomicSvf.new(from, q)
+    let b = a
+    let a2 = a
+    let b2 = a
+    for i in 0..c.frames() {
+        let t = i.to_f32() / SPS
+        let x = t / secs
+        if i & 31 == 0 {
+            let base = from * (x * (to / from).ln()).exp()
+            let l = base * (gust * noise(v3(t * 7.0, seed.to_f32(), 0.0))).exp()
+            let r = base * (gust * noise(v3(t * 7.0, seed.to_f32() + 9.0, 0.0))).exp()
+            a.set_params(l, q)
+            a2.set_params(l, q)
+            b.set_params(r, q)
+            b2.set_params(r, q)
+        }
+        let g = 1.0 + 0.7 * gust * noise(v3(t * 11.0, 3.0, seed.to_f32()))
+        c.s[i * 2] = a2.step(.LowPass, a.step(.BandPass, hiss(i, seed * 2 + 100))) * g
+        c.s[i * 2 + 1] = b2.step(.LowPass, b.step(.BandPass, hiss(i, seed * 2 + 101))) * g
+    }
+    c
+}
+
+/// Combustion: noise broken into crackle and rolled off, for everything that is on fire.
+pub fn roar(secs: f32, cut: f32, seed: u32) -> Clip {
+    let c = Clip.silent(secs)
+    let brown_l: f32 = 0.0
+    let brown_r: f32 = 0.0
+    let a = audio.CytomicSvf.new(cut, 0.7071)
+    let b = a
+    let am: f32 = 1.0
+    for i in 0..c.frames() {
+        let t = i.to_f32() / SPS
+        if i & 31 == 0 { am = 0.55 + 0.9 * noise(v3(t * 38.0, seed.to_f32(), 1.0)).abs() + 0.5 * noise(v3(t * 9.0, seed.to_f32(), 5.0)) }
+        brown_l = brown_l * 0.996 + hiss(i, seed + 200) * 0.08
+        brown_r = brown_r * 0.996 + hiss(i, seed + 201) * 0.08
+        c.s[i * 2] = a.step(.LowPass, shape(brown_l * 2.2) + hiss(i, seed + 202) * 0.10) * am
+        c.s[i * 2 + 1] = b.step(.LowPass, shape(brown_r * 2.2) + hiss(i, seed + 203) * 0.10) * am
+    }
+    c
+}
+
+/// The hum of a place with no walls: detuned partials beating against each other over a sub.
+pub fn abyss(secs: f32, root: f32) -> Clip {
+    let c = Clip.silent(secs)
+    let part: [(f32, f32); 9] = [(0.5f32, 0.9f32), (1.0, 1.0), (1.006, 0.8), (1.498, 0.42), (2.0, 0.34), (2.012, 0.30), (2.998, 0.16), (3.76, 0.09), (5.04, 0.05)]
+    for i in 0..c.frames() {
+        let t = i.to_f32() / SPS
+        let l: f32 = 0.0
+        let r: f32 = 0.0
+        for k in 0u64..9 {
+            let (m, g) = part[k]
+            let slow = 0.6 + 0.4 * (t * (0.21 + 0.13 * k.to_f32()) + k.to_f32() * 1.7).sin()
+            l += g * slow * ((t * root * m).fract() * TAU).sin()
+            r += g * slow * ((t * root * m * 1.0021).fract() * TAU + 1.1).sin()
+        }
+        c.s[i * 2] = l
+        c.s[i * 2 + 1] = r
+    }
+    c
+}
+
+/// A siren with somewhere to be: a swept tone with harmonics, for light speed and for things falling into holes.
+pub fn zip(from: f32, to: f32, secs: f32, wobble: f32) -> Clip {
+    let c = Clip.silent(secs)
+    let ph: f32 = 0.0
+    for i in 0..c.frames() {
+        let t = i.to_f32() / SPS
+        let x = t / secs
+        let hz = from * (x * (to / from).ln() + wobble * (t * 46.0).sin()).exp()
+        ph = (ph + hz / SPS).fract()
+        let e = sat(x * 12.0) * sat((1.0 - x) * 6.0)
+        let l = shape(1.8 * (ph * TAU).sin() + 0.8 * (ph * 2.0 * TAU).sin())
+        let r = shape(1.8 * (ph * TAU + 0.5).sin() + 0.8 * (ph * 2.0 * TAU + 0.9).sin())
+        c.s[i * 2] = l * e
+        c.s[i * 2 + 1] = r * e
+    }
+    c
+}
+
+/// What geometry sounds like before anyone has textured it: a square wave reading out vertex data.
+pub fn vertices(secs: f32, rate: f32) -> Clip {
+    let scale: [f32; 7] = [0.0, 3.0, 5.0, 7.0, 10.0, 12.0, 15.0]
+    let c = Clip.silent(secs)
+    let ph: f32 = 0.0
+    for i in 0..c.frames() {
+        let t = i.to_f32() / SPS
+        let k = (t * rate).to_u32()
+        let hz = 392.0 * semis(scale[(rnd(k, 31) * 6.99).to_u64()] + 12.0 * (rnd(k, 32) * 2.0).floor())
+        ph = (ph + hz / SPS).fract()
+        let u = (t * rate).fract()
+        let y = (if ph < 0.25 { 0.8 } else { -0.27 }) * (1.0 - u) * (if rnd(k, 33) > 0.22 { 1.0 } else { 0.0 })
+        let a = 0.5 + 0.45 * (if k & 1 == 0 { 1.0 } else { -1.0 })
+        c.s[i * 2] = y * a
+        c.s[i * 2 + 1] = y * (1.0 - a)
+    }
+    c
+}
+
+/// A very large bubble of nothing closing: rises for its whole length and then simply is not there.
+pub fn inhale(secs: f32) -> Clip {
+    let c = Clip.silent(secs)
+    let a = audio.CytomicSvf.new(90.0, 1.4)
+    let b = a
+    let ph: f32 = 0.0
+    for i in 0..c.frames() {
+        let t = i.to_f32() / SPS
+        let x = t / secs
+        let up = (x * 4.6).exp() / 99.5
+        if i & 31 == 0 {
+            let f = 70.0 * (x * x * 4.4).exp()
+            a.set_params(f, 1.4)
+            b.set_params(f * 1.05, 1.4)
+        }
+        ph = (ph + (28.0 + 210.0 * x * x * x) / SPS).fract()
+        let hum = shape(2.0 * (ph * TAU).sin()) * 0.7
+        c.s[i * 2] = (a.step(.LowPass, hiss(i, 301)) * 2.2 + hum) * up
+        c.s[i * 2 + 1] = (b.step(.LowPass, hiss(i, 302)) * 2.2 + hum) * up
+    }
+    c
+}

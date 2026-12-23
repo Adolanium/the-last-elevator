@@ -1,0 +1,344 @@
+/// Gerald, sculpted. Head space has its origin between the eyes' height and the ears, +z out of
+/// the face and +x toward his left. Body space has its origin on the floor.
+namespace elevator
+
+pub const EYE_X: f32 = 0.0318
+pub const EYE_Y: f32 = 0.0
+pub const EYE_Z: f32 = 0.0722
+pub const EYE_R: f32 = 0.0123
+/// Resting elevation of the lid margins, in radians. The upper one is low: he has seen enough.
+pub const LID_UP: f32 = 0.165
+pub const LID_LOW: f32 = -0.40
+
+@inline(always) priv fn mirror(p: simd<f32, 4>) -> simd<f32, 4> { v3(fabs(vx(p)), vy(p), vz(p)) }
+
+pub struct HeadShape { skin: u32 }
+impl Sdf for HeadShape {
+    fn mat(s: HeadShape, p: simd<f32, 4>) -> u32 { s.skin }
+    fn dist(s: HeadShape, p: simd<f32, 4>) -> f32 {
+        if vy(p) < -0.24 { return len(p - v3(0.0, -0.24, -0.02)) - 0.03 }
+        let m = mirror(p)
+        // cranium, forehead, jaw
+        let d = sd_egg(p, v3(0.0, 0.034, -0.014), v3(0.0785, 0.0885, 0.0985))
+        d = smin(d, sd_egg(p, v3(0.0, 0.040, 0.022), v3(0.066, 0.062, 0.066)), 0.030)
+        d = smin(d, sd_egg(p, v3(0.0, -0.046, 0.020), v3(0.0585, 0.070, 0.070)), 0.034)
+        d = smin(d, sd_cap(m, v3(0.056, -0.040, 0.000), v3(0.022, -0.100, 0.062), 0.022, 0.018), 0.030)
+        // cheekbones and the hollow below them
+        d = smin(d, sd_egg(m, v3(0.047, -0.028, 0.054), v3(0.024, 0.0155, 0.022)), 0.026)
+        d = smax(d, 0.0 - sd_egg(m, v3(0.066, -0.060, 0.048), v3(0.014, 0.022, 0.026)), 0.030)
+        // temples
+        d = smax(d, 0.0 - sd_egg(m, v3(0.094, 0.022, 0.042), v3(0.021, 0.028, 0.030)), 0.030)
+        // brow ridge: heavy, slightly lowered toward the nose
+        d = smin(d, sd_cap(m, v3(0.013, 0.0165, 0.0850), v3(0.047, 0.0190, 0.0650), 0.0100, 0.0082), 0.016)
+        d = smin(d, sd_ball(p, v3(0.0, 0.020, 0.0820), 0.0100), 0.016)
+        // sockets
+        d = smax(d, 0.0 - sd_egg(m, v3(0.0325, -0.001, 0.0925), v3(0.0190, 0.0118, 0.0130)), 0.014)
+        // nose
+        d = smin(d, sd_cap(p, v3(0.0, 0.010, 0.0835), v3(0.0, -0.0290, 0.1020), 0.0070, 0.0098), 0.010)
+        d = smin(d, sd_egg(p, v3(0.0, -0.0345, 0.1045), v3(0.0118, 0.0105, 0.0122)), 0.008)
+        d = smin(d, sd_egg(m, v3(0.0122, -0.0375, 0.0935), v3(0.0074, 0.0078, 0.0098)), 0.006)
+        d = smax(d, 0.0 - sd_egg(m, v3(0.0068, -0.0462, 0.1000), v3(0.0040, 0.0052, 0.0062)), 0.003)
+        // mouth
+        d = smin(d, sd_egg(p, v3(0.0, -0.0610, 0.0780), v3(0.0260, 0.0140, 0.0135)), 0.012)
+        let w = 1.0 - sat(sq(vx(p) / 0.027))
+        d = smin(d, sd_cap(m, v3(0.0, -0.0625, 0.0895), v3(0.0215, -0.0665, 0.0800), 0.0052, 0.0022), 0.005)
+        d = smin(d, sd_cap(m, v3(0.0, -0.0735, 0.0880), v3(0.0195, -0.0700, 0.0800), 0.0066, 0.0024), 0.005)
+        d = smax(d, 0.0 - (sd_box(p, v3(0.0, -0.0675 - 0.8 * vx(p) * vx(p), 0.098), v3(0.025, 0.0004, 0.012), 0.0) - 0.0006 * w), 0.0022)
+        d = smin(d, sd_egg(p, v3(0.0, -0.100, 0.0690), v3(0.022, 0.017, 0.017)), 0.018)
+        // lids: a shell over each eyeball, opened between two great circles
+        let q = m - v3(EYE_X, EYE_Y, EYE_Z)
+        let r = len(q)
+        if r < 0.04 {
+            d = smin(d, r - EYE_R - 0.0019, 0.0065)
+            // bag under the eye
+            d = smin(d, sd_cap(q, v3(-0.010, -0.0118, 0.0085), v3(0.011, -0.0110, 0.0060), 0.0026, 0.0020), 0.0050)
+            // the fold the upper lid disappears into
+            let el = std.f32.atan2(vy(q), vz(q))
+            d += 0.0011 * gauss(el - 0.86, 0.10) * smooth(0.020, 0.013, r) * smooth(-0.004, 0.004, vz(q))
+            let tilt: f32 = 0.05
+            let qy = vy(q) - vx(q) * tilt
+            let up = qy * LID_UP.cos() - vz(q) * LID_UP.sin()
+            let lo = 0.0 - (qy * LID_LOW.cos() - vz(q) * LID_LOW.sin())
+            let open = fmax(fmax(up, lo), fmax(fmax(r - 0.0195, 0.002 - vz(q)), fabs(vx(q) - 0.0004) - 0.0119))
+            d = smax(d, 0.0 - open, 0.0012)
+            d = fmax(d, EYE_R + 0.0001 - r)
+        }
+        // ears
+        let e = (m - v3(0.0785, -0.008, -0.014)) * sp(1.0 / 0.86)
+        if len(e) < 0.07 { d = smin(d, ear(e) * 0.86, 0.006) }
+        d = smin(d, sd_cap(p, v3(0.0, -0.070, -0.022), v3(0.0, -0.240, -0.040), 0.0535, 0.0620), 0.030)
+        d
+    }
+}
+/// An auricle in its own frame: +x away from the head, +z forward.
+priv fn ear(e: simd<f32, 4>) -> f32 {
+    // leaning back, and turned out from the skull
+    let t: f32 = 0.20
+    let y = vy(e) * t.cos() + vz(e) * t.sin()
+    let z = vz(e) * t.cos() - vy(e) * t.sin()
+    let x = vx(e) + z * 0.34 - 0.002
+    let q = v3(x, y, z)
+    let up = smooth(-0.030, 0.012, y)
+    let rx = mix(0.0105, 0.0175, up)
+    let oval = ((z / rx) * (z / rx) + (y / 0.0310) * (y / 0.0310)).sqrt() - 1.0
+    let rim = (sq(oval * 0.0155) + sq(x - 0.006)).sqrt() - mix(0.0030, 0.0036, up)
+    let plate = fmax(oval * 0.0150, fabs(x + 0.0005) - 0.0030)
+    let d = smin(plate, rim, 0.004)
+    // antihelix, tragus, lobe, bowl
+    d = smin(d, sd_cap(q, v3(0.0025, -0.012, -0.004), v3(0.0030, 0.013, -0.0055), 0.0032, 0.0026), 0.004)
+    d = smin(d, sd_egg(q, v3(0.0030, -0.004, 0.0105), v3(0.0034, 0.0052, 0.0036)), 0.004)
+    d = smin(d, sd_egg(q, v3(0.0020, -0.0270, 0.0020), v3(0.0046, 0.0080, 0.0076)), 0.006)
+    d = smax(d, 0.0 - sd_egg(q, v3(0.0060, -0.0035, 0.0035), v3(0.0075, 0.0092, 0.0062)), 0.004)
+    smin(d, sd_cap(q, v3(-0.014, 0.004, 0.004), v3(-0.002, 0.0, 0.0), 0.011, 0.008), 0.008)
+}
+
+/// The mass of the beard, before any hair grows on it.
+pub struct BeardShape { mat: u32, shrink: f32 }
+impl Sdf for BeardShape {
+    fn mat(s: BeardShape, p: simd<f32, 4>) -> u32 { s.mat }
+    fn dist(s: BeardShape, p: simd<f32, 4>) -> f32 { beard_mass(p) + s.shrink }
+}
+pub fn beard_mass(p: simd<f32, 4>) -> f32 {
+    let m = mirror(p)
+    let d = sd_egg(p, v3(0.0, -0.098, 0.034), v3(0.0760, 0.0680, 0.0610))
+    d = smin(d, sd_egg(p, v3(0.0, -0.126, 0.044), v3(0.0620, 0.0520, 0.0510)), 0.030)
+    d = smin(d, sd_cap(m, v3(0.0735, -0.006, 0.004), v3(0.0620, -0.078, 0.022), 0.0075, 0.0230), 0.020)
+    // open a window for the mouth and keep the cheeks bare
+    d = smax(d, 0.0 - sd_egg(m, v3(0.052, -0.022, 0.076), v3(0.034, 0.031, 0.034)), 0.012)
+    d = smax(d, 0.0 - sd_egg(p, v3(0.0, -0.0735, 0.100), v3(0.0200, 0.0058, 0.024)), 0.005)
+    // moustache, two wings
+    let w = sd_cap(m, v3(0.003, -0.0555, 0.0965), v3(0.0250, -0.0635, 0.0885), 0.0094, 0.0100)
+    w = smin(w, sd_cap(m, v3(0.0250, -0.0635, 0.0885), v3(0.0450, -0.0820, 0.0710), 0.0100, 0.0095), 0.008)
+    d = smin(d, w, 0.010)
+    // clumps: soft lobes that run down the length of it
+    let k = v3(vx(p) * 62.0, vy(p) * 20.0, vz(p) * 62.0)
+    d + 0.0050 * noise(k + g3(3.7)) + 0.0022 * noise(k * sp(2.3))
+}
+
+/// Raised features of the jacket front and back: seams sink, pockets and plackets stand proud.
+priv fn seam(d: f32, w: f32) -> f32 { gauss(d, w) }
+@inline priv fn rect_d(x: f32, y: f32, cx: f32, cy: f32, hx: f32, hy: f32) -> f32 { fmax(fabs(x - cx) - hx, fabs(y - cy) - hy) }
+
+/// Drapery: long soft ridges that follow a stretched direction.
+priv fn folds(p: simd<f32, 4>, dir: simd<f32, 4>, pitch: f32, seed: f32) -> f32 {
+    let u = dot(p, dir)
+    let q = (p - dir * sp(u * 0.72)) * sp(1.0 / pitch) + g3(seed)
+    let w = v3(noise(q * sp(0.6)), noise(q * sp(0.6) + g3(7.1)), noise(q * sp(0.6) + g3(13.7)))
+    let a = 1.0 - fabs(noise(q + w * sp(0.9)))
+    let b = 1.0 - fabs(noise(q * sp(1.9) + w * sp(1.4) + g3(3.0)))
+    a * a * smooth(0.2, 1.0, a) + 0.34 * b * b * smooth(0.3, 1.0, b)
+}
+/// How far the jacket hangs open at height `y`, measured from the centre line.
+priv fn gap(y: f32) -> f32 { 0.047 + 0.020 * smooth(1.18, 0.80, y) + 0.016 * smooth(1.34, 1.50, y) + 0.004 * (y * 21.0).sin() }
+
+/// Outer surface of the torso without thickness.
+priv fn torso(p: simd<f32, 4>, grow: f32) -> f32 {
+    let y = vy(p)
+    let hw = 0.186 + 0.016 * smooth(1.06, 1.32, y) + 0.016 * smooth(1.04, 0.84, y)
+    let hd = 0.121 + 0.020 * smooth(1.05, 1.30, y) + 0.012 * smooth(1.04, 0.86, y)
+    let zc = -0.012 + 0.012 * smooth(1.05, 1.25, y)
+    let x = vx(p) / hw
+    let z = (vz(p) - zc) / hd
+    // a squarish oval
+    let k = std.f32.pow(std.f32.pow(fabs(x), 2.5) + std.f32.pow(fabs(z), 2.5), 0.4)
+    let d = smax((k - 1.0) * hd, y - 1.405, 0.070)
+    let m = mirror(p)
+    d = smin(d, sd_cap(m, v3(0.0, 1.418, -0.018), v3(0.172, 1.396, -0.020), 0.082, 0.066), 0.060)
+    d = smin(d, sd_cap(m, v3(0.0, 1.475, -0.036), v3(0.105, 1.432, -0.030), 0.062, 0.036), 0.040)
+    d - grow
+}
+
+pub struct JacketShape { cloth: u32, lining: u32 }
+impl Sdf for JacketShape {
+    fn mat(s: JacketShape, p: simd<f32, 4>) -> u32 { s.cloth }
+    fn dist(s: JacketShape, p: simd<f32, 4>) -> f32 {
+        let y = vy(p)
+        let ax = fabs(vx(p))
+        let front = vz(p) > 0.0
+        let base = torso(p, 0.016)
+        if base > 0.10 && y < 1.40 { return base - 0.035 }
+        // relief
+        let h: f32 = 0.0
+        let drape = folds(p, norm(v3(0.35 * (if vx(p) > 0.0 { 1.0 } else { -1.0 }), 1.0, 0.0)), 0.085, 1.3)
+        let low = folds(p, norm(v3(1.0, 0.25, 0.3)), 0.075, 8.3)
+        h += 0.0125 * (drape - 0.45) * (0.45 + 0.55 * smooth(1.36, 1.05, y))
+        h += 0.0090 * (low - 0.45) * smooth(1.16, 0.98, y) * smooth(0.79, 0.88, y)
+        // pulls that radiate from the armpits
+        let ap = v3(ax, y, vz(p)) - v3(0.19, 1.30, 0.05)
+        h += 0.0070 * (folds(ap, norm(v3(0.8, 0.55, 0.0)), 0.050, 5.5) - 0.4) * gauss(len(ap), 0.12)
+        if front {
+            // chest pocket: patch, pleat, flap with a pointed edge
+            let pk = rect_d(ax, y, 0.121, 1.205, 0.051, 0.066)
+            h += 0.0042 * smooth(0.002, -0.002, pk) - 0.0016 * seam(pk + 0.005, 0.0012)
+            let point = 1.262 - 0.013 * (1.0 - fabs(ax - 0.121) / 0.055)
+            let fl = fmax(fabs(ax - 0.121) - 0.054, fmax(y - 1.300, point - y - 0.012))
+            h += 0.0052 * smooth(0.0022, -0.0018, fl) - 0.0016 * seam(fl + 0.005, 0.0012)
+            // front facing beside the zip, with twin stitching
+            let g = ax - gap(y)
+            h += 0.0030 * smooth(0.036, 0.032, g) - 0.0016 * seam(g - 0.030, 0.0012) - 0.0012 * seam(g - 0.006, 0.0012)
+            // slanted hand pockets, stretched by the hands inside them
+            let u = (ax - 0.148) * 0.93 + (y - 0.955) * 0.36
+            let v = (y - 0.955) * 0.93 - (ax - 0.148) * 0.36
+            let slit = fmax(fabs(u) - 0.014, fabs(v) - 0.080)
+            h += 0.0050 * smooth(0.002, -0.002, slit) - 0.0018 * seam(slit + 0.004, 0.0012)
+        } else {
+            h -= 0.0024 * seam(y - 1.330 - 0.012 * (vx(p) * 9.0).cos(), 0.0020)
+        }
+        // side seam, hem
+        h -= 0.0022 * seam(vz(p) + 0.012, 0.0018) * smooth(0.12, 0.16, ax)
+        h -= 0.0020 * seam(y - 0.838, 0.0014) + 0.0014 * seam(y - 0.832, 0.0012)
+        h += 0.0026 * smooth(0.838, 0.832, y)
+        // a fold never sinks deeper than the cloth is thick
+        let d = base - smax(h, -0.0030, 0.003)
+        d = smin(d, sd_egg(mirror(p), v3(0.160, 0.900, 0.082), v3(0.058, 0.075, 0.052)), 0.040)
+        // collar: a leaning band around the neck, standing up
+        let cy = y - 1.462
+        let lean = 0.0 + 0.30 * cy
+        let cr = std.f32.hypot(vx(p) / 0.0800, (vz(p) + 0.030) / 0.0830)
+        let droop = 0.012 * smooth(0.0, 0.10, vz(p) + 0.02)
+        let col = fmax(fabs((cr - 1.0) * 0.081 - lean + 0.0022 * (folds(p, v3(0.0, 1.0, 0.0), 0.030, 2.0) - 0.5)) - 0.0052 + 0.0014 * seam(cy - 0.062 + droop, 0.0014), fabs(cy - 0.022) - 0.054 + droop)
+        d = smin(d, col, 0.012)
+        // hollow it, cut the front, the hem, the neck and the armholes
+        let inner = 0.0 - (base + 0.0075)
+        d = smax(d, fmin(inner, (cr - 1.0) * 0.081 - lean + 0.004), 0.004)
+        if front { d = smax(d, gap(y) - ax, 0.005) }
+        smax(d, 0.800 - y, 0.004)
+    }
+}
+pub struct ShirtShape { mat: u32 }
+impl Sdf for ShirtShape {
+    fn mat(s: ShirtShape, p: simd<f32, 4>) -> u32 { s.mat }
+    fn dist(s: ShirtShape, p: simd<f32, 4>) -> f32 {
+        let y = vy(p)
+        let d = torso(p, 0.0)
+        if d > 0.05 { return d - 0.012 }
+        d -= 0.0095 * (folds(p, norm(v3(0.25, 1.0, 0.0)), 0.070, 4.4) - 0.45) * smooth(1.42, 1.25, y)
+        // crew neck
+        let r = std.f32.hypot(vx(p) / 0.0720, (vz(p) + 0.034) / 0.0740)
+        let rim = 1.462 + 0.030 * smooth(0.03, -0.09, vz(p))
+        d = smax(d, 0.0 - fmax((r - 1.0) * 0.073, rim - 0.030 - y), 0.006)
+        let ring = std.f32.hypot((r - 1.0) * 0.073 - 0.002, y - rim) - 0.0075
+        d = smin(d, ring, 0.005)
+        smax(d, 0.78 - y, 0.01)
+    }
+}
+
+pub const ARM_U: f32 = 0.292
+pub const ARM_L: f32 = 0.262
+/// A sleeve hanging straight down from the shoulder at the origin; +z is the inside of the elbow.
+pub struct SleeveShape { cloth: u32 }
+impl Sdf for SleeveShape {
+    fn mat(s: SleeveShape, p: simd<f32, 4>) -> u32 { s.cloth }
+    fn dist(s: SleeveShape, p: simd<f32, 4>) -> f32 {
+        let y = vy(p)
+        let e = v3(0.0, 0.0 - ARM_U, 0.0)
+        let w = v3(0.0, 0.0 - ARM_U - ARM_L, 0.0)
+        let c = v3(vx(p), y, vz(p) * 1.04)
+        let d = smin(sd_cap(c, v3(0.0, -0.012, 0.0), e, 0.0700, 0.0560), sd_cap(c, e, w, 0.0560, 0.0450), 0.03)
+        if d > 0.05 { return d - 0.022 }
+        let el = y + ARM_U
+        // bunching at the elbow, twisting along the forearm, stacking above the cuff
+        let a = folds(p, norm(v3(1.0, 0.30, 0.2)), 0.056, 2.2)
+        let b = folds(p, norm(v3(0.75, 0.75, -0.3)), 0.060, 6.1)
+        let k = folds(p, norm(v3(1.0, -0.12, 0.1)), 0.046, 9.4)
+        d -= 0.0105 * (a - 0.42) * gauss(el, 0.12) + 0.0085 * (b - 0.42) * smooth(0.02, -0.10, y)
+        d -= 0.0100 * (k - 0.42) * gauss(y + ARM_U + ARM_L - 0.080, 0.060)
+        // back seam and the cuff
+        d += 0.0016 * seam(vx(p) - 0.01, 0.0014) * (if vz(p) < 0.0 { 1.0 } else { 0.0 })
+        let cu = y - vy(w) - 0.045
+        d -= 0.0040 * smooth(0.003, -0.003, cu) - 0.0018 * seam(cu + 0.006, 0.0012)
+        d = smax(d, vy(w) - 0.004 - y, 0.004)
+        smax(d, 0.0 - sd_cap(p, w + v3(0.0, 0.05, 0.0), w - v3(0.0, 0.1, 0.0), 0.0375, 0.0385), 0.004)
+    }
+}
+
+pub const LEG_U: f32 = 0.420
+pub const LEG_L: f32 = 0.430
+/// One trouser leg, hip at the origin, hanging down.
+pub struct LegShape { cloth: u32 }
+impl Sdf for LegShape {
+    fn mat(s: LegShape, p: simd<f32, 4>) -> u32 { s.cloth }
+    fn dist(s: LegShape, p: simd<f32, 4>) -> f32 {
+        let y = vy(p)
+        let kn = v3(0.0, 0.0 - LEG_U, 0.006)
+        let an = v3(0.0, 0.0 - LEG_U - LEG_L, 0.0)
+        let d = smin(sd_cap(p, v3(0.0, 0.03, 0.0), kn, 0.098, 0.072), sd_cap(p, kn, an, 0.072, 0.066), 0.04)
+        if d > 0.05 { return d - 0.02 }
+        d -= 0.0075 * (folds(p, norm(v3(1.0, 0.2, 0.3)), 0.075, 3.3) - 0.42) * gauss(y + LEG_U, 0.14)
+        d -= 0.0090 * (folds(p, norm(v3(1.0, -0.15, 0.2)), 0.058, 7.7) - 0.42) * gauss(y + LEG_U + LEG_L - 0.05, 0.075)
+        d -= 0.0080 * (folds(p, norm(v3(0.2, 1.0, 0.1)), 0.070, 5.2) - 0.42)
+        d += 0.0016 * seam(vz(p), 0.0014)
+        d = smax(d, vy(an) - 0.012 - y, 0.004)
+        smax(d, 0.0 - sd_cap(p, an + v3(0.0, 0.04, 0.0), an - v3(0.0, 0.1, 0.0), 0.057, 0.058), 0.004)
+    }
+}
+/// A plain derby shoe; ankle at the origin, toe toward +z.
+pub struct ShoeShape { leather: u32, sole: u32 }
+impl Sdf for ShoeShape {
+    fn mat(s: ShoeShape, p: simd<f32, 4>) -> u32 { if vy(p) < -0.063 { s.sole } else { s.leather } }
+    fn dist(s: ShoeShape, p: simd<f32, 4>) -> f32 {
+        let y = vy(p)
+        let z = vz(p)
+        let hw = 0.036 + 0.014 * smooth(0.00, 0.11, z) - 0.004 * smooth(0.0, -0.05, z)
+        let ell = std.f32.hypot(vx(p) / hw, (z - 0.062) / 0.132)
+        let foot = (ell - 1.0) * hw
+        let top = 0.012 - 0.070 * smooth(0.02, 0.19, z)
+        let up = smax(foot, y - top, 0.045)
+        up = smin(up, sd_cap(p, v3(0.0, -0.040, -0.012), v3(0.0, 0.020, -0.008), 0.038, 0.038), 0.030)
+        up = smax(up, 0.0 - sd_cap(p, v3(0.0, 0.0, -0.006), v3(0.0, 0.08, -0.006), 0.030, 0.033), 0.006)
+        up = smax(up, y - 0.020, 0.004)
+        up -= 0.0016 * smooth(0.002, -0.002, z - 0.105 + 0.6 * sq(vx(p) / 0.05) * 0.03)
+        let sole = smax((ell - 1.0) * hw - 0.004, fmax(y + 0.063, -0.082 - y), 0.004)
+        sole = smax(sole, 0.0 - sd_box(p, v3(0.0, -0.084, 0.020), v3(0.08, 0.006, 0.020), 0.003), 0.004)
+        smin(smax(up, -0.070 - y, 0.003), sole, 0.003)
+    }
+}
+
+/// A hand with its wrist at the origin, fingers toward -y and the palm toward +z. `curl` bends
+/// each finger; the thumb is on the +x side (a right hand; mirror it for the left).
+pub struct HandShape { skin: u32, curl: [f32; 5], spread: f32 }
+priv fn finger(p: simd<f32, 4>, base: simd<f32, 4>, lean: f32, l: f32, r: f32, c: f32) -> f32 {
+    let a0 = c * 0.95
+    let a1 = a0 + c * 1.45
+    let a2 = a1 + c * 0.95
+    let s = lean.sin()
+    let k = lean.cos()
+    let d0 = v3(s, 0.0 - k * a0.cos(), a0.sin())
+    let d1 = v3(s, 0.0 - k * a1.cos(), a1.sin())
+    let d2 = v3(s, 0.0 - k * a2.cos(), a2.sin())
+    let p1 = base + d0 * sp(l * 0.46)
+    let p2 = p1 + d1 * sp(l * 0.30)
+    let p3 = p2 + d2 * sp(l * 0.20)
+    let d = smin(sd_cap(p, base, p1, r * 1.10, r * 0.98), sd_cap(p, p1, p2, r * 0.98, r * 0.90), 0.003)
+    d = smin(d, sd_cap(p, p2, p3, r * 0.90, r * 0.76), 0.003)
+    // knuckle creases and a nail
+    let back2 = v3(0.0, 0.0 - a2.sin(), 0.0 - a2.cos())
+    let nail = sd_egg(p, p3 + back2 * sp(r * 0.50) - d2 * sp(r * 0.1), v3(r * 0.62, r * 0.70 * fabs(vy(d2)) + r * 0.36, r * 0.70 * fabs(vz(d2)) + r * 0.36))
+    d = smin(d, nail, 0.0008)
+    d + 0.0007 * gauss(len(p - p1 - back2 * sp(r)), 0.0035) * ((dot(p - p1, d1)) * 2600.0).cos()
+}
+impl Sdf for HandShape {
+    fn mat(s: HandShape, p: simd<f32, 4>) -> u32 { s.skin }
+    fn dist(s: HandShape, p: simd<f32, 4>) -> f32 {
+        let d = sd_cap(p, v3(0.0, 0.10, -0.002), v3(0.0, -0.004, 0.0), 0.0290, 0.0255)
+        d = smin(d, sd_box(p, v3(0.002, -0.052, 0.0), v3(0.0365, 0.042, 0.0130), 0.0125), 0.022)
+        d = smin(d, sd_egg(p, v3(0.022, -0.036, 0.010), v3(0.0165, 0.0300, 0.0130)), 0.014)
+        d = smin(d, sd_egg(p, v3(-0.024, -0.050, 0.008), v3(0.0125, 0.0340, 0.0105)), 0.012)
+        let k = s.spread
+        d = smin(d, finger(p, v3(0.0285, -0.092, 0.000), 0.05 * k + 0.02, 0.078, 0.0090, s.curl[1]), 0.0055)
+        d = smin(d, finger(p, v3(0.0095, -0.096, -0.001), 0.01 * k, 0.086, 0.0092, s.curl[2]), 0.0055)
+        d = smin(d, finger(p, v3(-0.0095, -0.093, 0.000), -0.03 * k, 0.080, 0.0088, s.curl[3]), 0.0055)
+        d = smin(d, finger(p, v3(-0.0275, -0.085, 0.001), -0.08 * k - 0.02, 0.063, 0.0078, s.curl[4]), 0.0055)
+        // thumb
+        let c = s.curl[0]
+        let t0 = v3(0.026, -0.022, 0.010)
+        let t1 = t0 + norm(v3(0.72 - 0.5 * c, -0.68, 0.18 + 0.7 * c)) * sp(0.040)
+        let t2 = t1 + norm(v3(0.40 - 0.9 * c, -0.86, 0.12 + 0.7 * c)) * sp(0.030)
+        let t3 = t2 + norm(v3(0.22 - 1.2 * c, -0.92, 0.10 + 0.6 * c)) * sp(0.020)
+        let th = smin(sd_cap(p, t0, t1, 0.0140, 0.0112), sd_cap(p, t1, t2, 0.0112, 0.0100), 0.004)
+        th = smin(th, sd_cap(p, t2, t3, 0.0102, 0.0084), 0.004)
+        d = smin(d, th, 0.010)
+        // tendons
+        d - 0.0011 * gauss(fabs(fract((vx(p) + 0.0095) / 0.0190 + 0.5) - 0.5) * 0.019, 0.0030) * smooth(-0.094, -0.07, vy(p)) * smooth(-0.02, -0.05, vy(p)) * smooth(-0.004, -0.010, vz(p))
+    }
+}

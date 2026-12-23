@@ -1,0 +1,9 @@
+* text=auto eol=lf
+# close enough for highlighting, and kept out of the language bar, which has no Blood in it
+*.blood linguist-language=Rust linguist-detectable=false
+*.sh linguist-detectable=false
+package.lock linguist-generated
+*.jpg binary
+*.webp binary
+*.wav binary
+*.mp4 binary

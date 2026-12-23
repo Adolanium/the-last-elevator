@@ -1,0 +1,44 @@
+/// The cut, checked frame by frame.
+namespace elevator
+
+test "every frame of the film belongs to exactly one shot" {
+    let last = shot_at(0)
+    assert last.from == 0
+    for f in 0..FILM_FRAMES {
+        let s = shot_at(f)
+        assert s.id != 99
+        assert f >= s.from && f < s.to
+        // a new shot starts exactly where the old one stopped
+        if s.id != last.id {
+            assert s.from == last.to && s.from == f
+            last = s
+        }
+        // nobody can read a shot shorter than a third of a second
+        assert s.to - s.from >= 12
+    }
+    assert last.to == FILM_FRAMES
+    assert shot_at(FILM_FRAMES).id == 99
+}
+
+test "the planets break in order and lose no energy" {
+    let start: f32 = 0.0
+    for b in break_shot(0.0) { start += 0.5 * b.r * b.r * dot(b.v, b.v) }
+    let end: f32 = 0.0
+    let struck: u32 = 0
+    let bs = break_shot(0.95)
+    for b in bs {
+        end += 0.5 * b.r * b.r * dot(b.v, b.v)
+        if b.hit > 0.0 { struck += 1 }
+    }
+    assert fabs(end / start - 1.0) < 0.02
+    // the moon is the cue ball, and Jupiter is first
+    assert bs[0].hit > 0.0 && bs[1].hit == bs[0].hit
+    for i in 2..bs.len() { assert bs[i].hit < 0.0 || bs[i].hit >= bs[1].hit }
+    assert struck >= 6
+}
+
+test "a blink closes and opens again" {
+    assert blink_at(1.0, 2.0) == 0.0
+    assert blink_at(2.0, 2.0) > 0.95
+    assert blink_at(2.4, 2.0) == 0.0
+}

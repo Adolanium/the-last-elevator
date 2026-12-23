@@ -1,0 +1,603 @@
+/// Everything that is far away: air, planets, stars, galaxies and holes in all of them. Skies
+/// answer the light along a ray that hit nothing; volumes add glow and smoke in front.
+namespace elevator
+
+pub const SKY_FLAT: u32 = 0
+pub const SKY_STUDIO: u32 = 1
+/// Real air over a round Earth. `sky_p` is (0, altitude in km, 0), `sky_q` points at the sun,
+/// `sky_k` is the radius of the hole punched through the clouds, in km.
+pub const SKY_AIR: u32 = 2
+/// Stars, dust and one large galaxy: centre and radius in `sky_p`, axis in `sky_q`, turn `sky_k`.
+pub const SKY_DEEP: u32 = 3
+/// Two black holes, traced along bent rays. `sky_p` is the larger, `sky_q` the smaller; lane 3 is
+/// the Schwarzschild radius.
+pub const SKY_HOLES: u32 = 4
+/// The end: every star drawn out into a thread. `sky_p` points at the drain, `sky_k` runs 0 to 1.
+pub const SKY_DRAIN: u32 = 5
+
+pub fn sky(st: Stage, o: simd<f32, 4>, d: simd<f32, 4>, camera: bool, time: f32, j: f32) -> simd<f32, 4> {
+    match st.sky {
+        SKY_STUDIO => mix3(st.sky_a, st.sky_b, sat(vy(d) * 0.5 + 0.5)),
+        SKY_AIR => if camera { air(st, d, j) } else { mix3(st.sky_a, st.sky_b, sat(vy(d) * 0.5 + 0.5)) },
+        SKY_DEEP => if camera { deep(st, o, d) } else { mix3(st.sky_a, st.sky_b, sat(0.5 - vy(d) * 0.5)) },
+        SKY_HOLES => if camera { holes(st, o, d, j) } else { st.sky_a },
+        SKY_DRAIN => if camera { drain(st, d, time) } else { st.sky_a },
+        _ => st.sky_a,
+    }
+}
+
+// ---- stars and dust ----
+
+/// Points of light on the celestial sphere; `k` is the density of the lattice.
+pub fn stars(d: simd<f32, 4>, k: f32, size: f32) -> simd<f32, 4> {
+    let p = d * sp(k)
+    let q = v3(std.f32.floor(vx(p)), std.f32.floor(vy(p)), std.f32.floor(vz(p)))
+    let h = hash3((vx(q) + 4096.0).to_u32(), (vy(q) + 4096.0).to_u32(), (vz(q) + 4096.0).to_u32())
+    if unit(h) > 0.55 { return sp(0.0) }
+    let c = q + v3(0.2 + 0.6 * unit(hash1(h ^ 1)), 0.2 + 0.6 * unit(hash1(h ^ 2)), 0.2 + 0.6 * unit(hash1(h ^ 3)))
+    let e = norm(c) - d
+    let r2 = dot(e, e)
+    let m = std.f32.pow(unit(hash1(h ^ 4)), 7.0)
+    let g = (0.0 - r2 / (size * size)).exp() * (0.05 + 2.6 * m) + 0.004 * m / (r2 / (size * size) * 0.12 + 1.0)
+    let warm = unit(hash1(h ^ 5))
+    mix3(v3(0.62, 0.78, 1.0), v3(1.0, 0.80, 0.55), warm * warm) * sp(g)
+}
+/// Interstellar cloud: warped noise in two colours.
+priv fn nebula(d: simd<f32, 4>, a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 4> {
+    let p = d * sp(1.7)
+    let w = v3(fbm(p + g3(3.0), 4), fbm(p + g3(9.0), 4), fbm(p + g3(17.0), 4))
+    let n = fbm(p * sp(1.3) + w * sp(1.8), 6)
+    let m = fbm(p * sp(0.8) + w * sp(1.1) + g3(40.0), 4)
+    let v = sat(n * 1.5 + 0.28)
+    mix3(a, b, sat(m * 1.8 + 0.5)) * sp(v * v * v)
+}
+/// A spiral galaxy seen from anywhere, as a stack of thin discs.
+pub fn galaxy(o: simd<f32, 4>, d: simd<f32, 4>, c: simd<f32, 4>, n: simd<f32, 4>, big: f32, turn: f32, twist: f32, layers: u32) -> simd<f32, 4> {
+    let dn = dot(d, n)
+    let f = frame(n)
+    let sum = sp(0.0)
+    // the bulge
+    let oc = c - o
+    let along = dot(oc, d)
+    if along > 0.0 {
+        let near = oc - d * sp(along)
+        let q = near + n * sp(dot(near, n) * 0.9)
+        let r2 = dot(q, q) / (big * big)
+        sum = sum + v3(1.0, 0.74, 0.44) * sp(0.010 / (r2 + 0.0035) * (0.0 - r2 * 26.0).exp())
+    }
+    if fabs(dn) < 1.0e-4 { return sum }
+    for l in 0..layers {
+        let h = ((l.to_f32() + 0.5) / layers.to_f32() - 0.5) * 0.05 * big
+        let t = (dot(oc, n) + h) / dn
+        if t <= 0.0 { continue }
+        let p = o + d * sp(t) - c
+        let x = dot(p, f.x) / big
+        let y = dot(p, f.y) / big
+        let r = (x * x + y * y).sqrt()
+        if r > 1.25 { continue }
+        let a = std.f32.atan2(y, x) + twist * (r + 0.02).ln() - turn
+        let q = v3(r * a.cos(), r * a.sin(), h / big * 4.0)
+        let wob = fbm(q * sp(5.0) + g3(2.0), 4)
+        let arm = 0.5 + 0.5 * (2.0 * a + wob * 2.6).cos()
+        let arm3 = arm * arm * arm
+        let grain = sat(0.55 + 1.5 * fbm(q * sp(19.0), 4))
+        let dust = smooth(0.05, 0.42, fbm(q * sp(8.0) + g3(11.0), 5) + 0.30 * (0.5 + 0.5 * (2.0 * a + 1.1 + wob * 2.6).cos()))
+        let env = (0.0 - r * 3.1).exp() * (1.0 - smooth(0.85, 1.25, r))
+        let col = mix3(v3(1.0, 0.70, 0.42), v3(0.42, 0.62, 1.0), smooth(0.05, 0.45, r))
+        let hot = smooth(0.42, 0.62, fbm(q * sp(27.0) + g3(5.0), 3)) * arm3
+        let sparkle = smooth(0.62, 0.80, noise(q * sp(150.0)))
+        let slant = fmin(1.0 / fabs(dn), 3.0)
+        sum = sum + (col * sp((0.12 + 1.5 * arm3 * grain) * (1.0 - 0.85 * dust)) + v3(1.0, 0.25, 0.42) * sp(hot * 1.6) + v3(0.8, 0.9, 1.0) * sp(sparkle * (0.3 + arm3) * 3.0)) * sp(env * slant * 2.2 / layers.to_f32())
+    }
+    sum
+}
+priv fn deep(st: Stage, o: simd<f32, 4>, d: simd<f32, 4>) -> simd<f32, 4> {
+    let c = stars(d, 70.0, 0.0011) + stars(d, 31.0, 0.0016) * sp(1.5) + nebula(d, st.sky_a * sp(9.0), st.sky_b * sp(9.0))
+    if vw(st.sky_p) > 0.0 { c = c + galaxy(o, d, st.sky_p * v4(1.0, 1.0, 1.0, 0.0), st.sky_q, vw(st.sky_p), st.sky_k, 3.4, 5) }
+    c
+}
+
+// ---- air ----
+
+const EARTH: f32 = 6371.0
+/// Optical depth toward the sun for an exponential atmosphere (Schueler's Chapman function).
+priv fn chapman(x: f32, h: f32, c: f32) -> f32 {
+    let r = (x + h).sqrt()
+    if c >= 0.0 { return r / (r * c + 1.0) * (0.0 - h).exp() }
+    let x0 = fmax(1.0 - c * c, 0.0).sqrt() * (x + h)
+    2.0 * x0.sqrt() * fmin(x - x0, 60.0).exp() - r / (1.0 - r * c) * (0.0 - h).exp()
+}
+const RAY_H: f32 = 8.0
+const MIE_H: f32 = 1.4
+/// Sunlight that survives down to altitude `h` with the sun `c` = cos(zenith).
+priv fn sun_through(h: f32, c: f32) -> simd<f32, 4> {
+    let a = chapman(EARTH / RAY_H, h / RAY_H, c) * RAY_H
+    let b = chapman(EARTH / MIE_H, h / MIE_H, c) * MIE_H
+    // ozone takes the green out of long evening paths
+    let o3 = fmin(16.0 / fmax(c + 0.12, 0.10), 130.0) * (0.0 - fmax(h - 26.0, 0.0) / 9.0).exp()
+    let t = v3(0.0058, 0.0135, 0.0331) * sp(a) + g3(0.0050 * b) + v3(0.00065, 0.00260, 0.00010) * sp(o3)
+    v3((0.0 - vx(t)).exp(), (0.0 - vy(t)).exp(), (0.0 - vz(t)).exp())
+}
+@inline(always) priv fn vexp(t: simd<f32, 4>) -> simd<f32, 4> { v3((0.0 - vx(t)).exp(), (0.0 - vy(t)).exp(), (0.0 - vz(t)).exp()) }
+/// How much cloud there is at `p` (km, relative to the point below the camera).
+priv fn cloud_at(p: simd<f32, 4>, h: f32, oct: u32, gap: f32) -> f32 {
+    let tall = 1.0 - sq((h - 9.4) / 2.2)
+    if tall <= 0.0 { return 0.0 }
+    let q = p * sp(0.22)
+    let cover = fbm(q * sp(0.35) + g3(5.0), 3) * 1.4 + 0.16
+    if cover + 0.50 * tall < -0.55 { return 0.0 }
+    let n = fbm(q * v3(1.6, 2.2, 1.6), oct)
+    let r = (vx(p) * vx(p) + vz(p) * vz(p)).sqrt()
+    // the shock pushes everything outward into a ring
+    let ring = if gap > 0.0 { smooth(gap * 0.75, gap * 1.15, r) + 0.9 * gauss(r - gap * 1.1, gap * 0.18 + 0.01) } else { 1.0 }
+    sat((cover + n * 1.5 - 0.42 + 0.50 * tall) * 1.9) * tall * ring
+}
+priv fn air(st: Stage, d: simd<f32, 4>, j: f32) -> simd<f32, 4> {
+    let alt = vy(st.sky_p)
+    let sun = st.sky_q
+    let r0 = EARTH + alt
+    let mu = vy(d)
+    // where the ray meets the ground and the top of the air
+    let b = r0 * mu
+    let top = EARTH + 80.0
+    let dt = b * b - r0 * r0 + top * top
+    if dt <= 0.0 { return stars(d, 70.0, 0.0011) + stars(d, 31.0, 0.0016) }
+    let far = 0.0 - b + dt.sqrt()
+    if far <= 0.0 { return stars(d, 70.0, 0.0011) + stars(d, 31.0, 0.0016) }
+    let near = fmax(0.0 - b - dt.sqrt(), 0.0)
+    let dg = b * b - r0 * r0 + EARTH * EARTH
+    let ground = dg > 0.0 && mu < 0.0
+    if ground { far = 0.0 - b - dg.sqrt() }
+    let light = sp(0.0)
+    let clear = g3(1.0)
+
+    // clouds first: what lies behind them only matters where they are thin
+    let cl = sp(0.0)
+    let ca: f32 = 1.0
+    let cdist: f32 = 0.0
+    let hi = b * b - r0 * r0 + sq(EARTH + 11.6)
+    let lo = b * b - r0 * r0 + sq(EARTH + 7.2)
+    if hi > 0.0 {
+        let t0 = near
+        let t1 = 0.0 - b + hi.sqrt()
+        if alt > 11.6 {
+            t0 = 0.0 - b - hi.sqrt()
+            t1 = if lo > 0.0 { 0.0 - b - lo.sqrt() } else { 0.0 - b + hi.sqrt() }
+        } else if alt < 7.2 {
+            t0 = 0.0 - b + lo.sqrt()
+        } else if mu < 0.0 && lo > 0.0 { t1 = 0.0 - b - lo.sqrt() }
+        if t1 > fmax(t0, 0.0) && t0 < 700.0 {
+            t0 = fmax(t0, 0.0)
+            t1 = fmin(t1, t0 + 160.0)
+            let n: u32 = 26
+            let ds = (t1 - t0) / n.to_f32()
+            let oct: u32 = if t0 > 220.0 { 3 } else if t0 > 60.0 { 4 } else { 6 }
+            for i in 0..n {
+                let t = t0 + (i.to_f32() + j) * ds
+                let p = d * sp(t) + v3(0.0, r0, 0.0)
+                let rr = len(p)
+                let h = rr - EARTH
+                let pp = d * sp(t)
+                let k = cloud_at(pp, h, oct, st.sky_k)
+                if k <= 0.003 { continue }
+                let k2 = cloud_at(pp + sun * sp(0.7), h + 0.7 * dot(p, sun) / rr, 3, st.sky_k)
+                let k3 = cloud_at(pp + sun * sp(1.9), h + 1.9 * dot(p, sun) / rr, 2, st.sky_k)
+                let sh = (0.0 - (k2 * 1.5 + k3 * 1.6)).exp()
+                let c = dot(d, sun)
+                let ph = 0.55 + 1.9 * std.f32.pow(sat(c), 10.0)
+                let up = norm(p)
+                let lit = sun_through(h, dot(up, sun)) * sp((0.12 + 0.88 * sh) * ph * 2.3) + v3(0.20, 0.30, 0.52) * sp(0.34 * (0.4 + 0.6 * sat((h - 7.2) / 4.0)))
+                let a = 1.0 - (0.0 - k * fmin(ds, 6.0) * 1.7).exp()
+                cl = cl + lit * sp(a * ca)
+                cdist += t * a * ca
+                ca *= 1.0 - a
+                if ca < 0.02 { break }
+            }
+        }
+    }
+    // haze reaches as far as the eye does: the mean distance of cloud and background
+    let stop = cdist + far * ca
+    // in-scatter along the way
+    let steps: u32 = 14
+    let c = dot(d, sun)
+    let pr = 0.75 * (1.0 + c * c) * 0.0796
+    let g: f32 = 0.78
+    let pm = 0.0796 * (1.0 - g * g) / std.f32.pow(1.0 + g * g - 2.0 * g * c, 1.5)
+    let t = near
+    for i in 0..steps {
+        let e = near + (stop - near) * std.f32.pow((i.to_f32() + 1.0) / steps.to_f32(), 1.6)
+        let w = e - t
+        let p = v3(0.0, r0, 0.0) + d * sp(t + w * j)
+        let rr = len(p)
+        let h = fmax(rr - EARTH, 0.0)
+        let dr = (0.0 - h / RAY_H).exp()
+        let dm = (0.0 - h / MIE_H).exp()
+        let ext = v3(0.0058, 0.0135, 0.0331) * sp(dr) + g3(0.0050 * dm)
+        let s = sun_through(h, dot(p, sun) / rr)
+        let sc = v3(0.0058, 0.0135, 0.0331) * sp(dr * pr) + g3(0.0045 * dm * pm)
+        light = light + clear * s * sc * sp(w * 20.0)
+        clear = clear * vexp(ext * sp(w))
+        t = e
+    }
+    let back = sp(0.0)
+    if ground {
+        let p = v3(0.0, r0, 0.0) + d * sp(far)
+        let n = norm(p)
+        let q = d * sp(far)
+        let land = smooth(0.02, 0.10, fbm(q * sp(0.006) + g3(8.4), 6))
+        let green = mix3(v3(0.045, 0.060, 0.022), v3(0.17, 0.13, 0.075), sat(0.5 + fbm(q * sp(0.03), 4)))
+        let s = sun_through(0.0, dot(n, sun))
+        let hv = norm(sun - d)
+        let glint = std.f32.pow(sat(dot(n, hv)), 220.0) * 9.0
+        back = mix3(v3(0.006, 0.020, 0.045) + s * sp(glint), green, land) * s * sp(sat(dot(n, sun)) * 3.0 + 0.02)
+    } else {
+        back = stars(d, 70.0, 0.0011) + stars(d, 31.0, 0.0016)
+        // the sun itself
+        let e = 1.0 - c
+        back = back + v3(1.0, 0.93, 0.82) * sp(900.0 * smooth(0.000030, 0.000018, e) + 5.0 * (0.0 - e * 1500.0).exp())
+    }
+    light + clear * (cl + back * sp(ca))
+}
+
+// ---- black holes ----
+
+/// Glowing gas on a disc around a hole, at `p` relative to it.
+priv fn disc(p: simd<f32, 4>, n: simd<f32, 4>, rs: f32, t: f32, d: simd<f32, 4>) -> simd<f32, 4> {
+    let r = len(p) / rs
+    if r < 2.4 || r > 7.5 { return sp(0.0) }
+    let f = frame(n)
+    let a = std.f32.atan2(dot(p, f.y), dot(p, f.x))
+    let w = a - t * 9.0 / std.f32.pow(r, 1.5)
+    let q = v3(r * 1.4, w.cos() * 2.2, w.sin() * 2.2)
+    let s = sat(0.55 + 1.3 * fbm(q * v3(2.0, 1.0, 1.0), 5))
+    let env = smooth(2.4, 3.3, r) * (1.0 - smooth(3.8, 7.5, r))
+    // the side that comes toward us is brighter and bluer
+    let v = cross(n, norm(p))
+    let dop = 1.0 - 0.52 * dot(v, d) / (r * 0.45).sqrt()
+    let b = dop * dop * dop
+    let hot = sat(3.6 / r * dop - 0.35)
+    mix3(v3(1.0, 0.24, 0.04), mix3(v3(1.0, 0.70, 0.34), v3(0.72, 0.84, 1.0), sat(hot * 1.6 - 0.9)), sat(hot * 1.7)) * sp(s * s * env * b * 5.0)
+}
+priv fn holes(st: Stage, o: simd<f32, 4>, d: simd<f32, 4>, j: f32) -> simd<f32, 4> {
+    let k = v4(1.0, 1.0, 1.0, 0.0)
+    let pa = st.sky_p * k
+    let pb = st.sky_q * k
+    let ra = vw(st.sky_p)
+    let rb = vw(st.sky_q)
+    let na = norm(v3(0.20, 1.0, 0.34))
+    let nb = norm(v3(-0.55, 1.0, 0.22))
+    let p = o
+    let v = d
+    let sum = sp(0.0)
+    let ha = len(cross(p - pa, v))
+    let hb = len(cross(p - pb, v))
+    for i in 0u32..150 {
+        let qa = p - pa
+        let qb = p - pb
+        let la = len(qa)
+        let lb = len(qb)
+        if la < ra || lb < rb { return sum }
+        // small steps near the holes, large ones elsewhere
+        let h = clamp(fmin((la - ra * 0.9) * 0.16, (lb - rb * 0.9) * 0.16), 0.012 * fmin(ra, rb), 6.0)
+        if i == 0 { h *= 0.5 + j }
+        let acc = qa * sp(-1.5 * ra * ha * ha / (la * la * la * la * la)) + qb * sp(-1.5 * rb * hb * hb / (lb * lb * lb * lb * lb))
+        v = norm(v + acc * sp(h))
+        let nx = p + v * sp(h)
+        for side in 0u32..2 {
+            let n = if side == 0 { na } else { nb }
+            let c = if side == 0 { pa } else { pb }
+            let r = if side == 0 { ra } else { rb }
+            let s0 = dot(p - c, n)
+            let s1 = dot(nx - c, n)
+            if s0 * s1 < 0.0 {
+                let x = p + (nx - p) * sp(s0 / (s0 - s1)) - c
+                sum = sum + disc(x, n, r, st.t, v)
+            }
+        }
+        // gas torn from the larger one winds into the smaller
+        let ab = pb - pa
+        let u = sat(dot(p - pa, ab) / dot(ab, ab))
+        let line = pa + ab * sp(u) + v3(0.0, 0.55 * ra * (u * PI * 2.0 + st.t * 7.0).sin(), 0.55 * ra * (u * PI * 2.0 + st.t * 7.0).cos()) * sp((1.0 - u) * (u * PI).sin())
+        let q = p - line
+        let w = mix(ra * 0.9, rb * 0.35, u)
+        let g = (0.0 - dot(q, q) / (w * w)).exp()
+        if g > 0.004 { sum = sum + mix3(v3(1.0, 0.36, 0.08), v3(0.7, 0.82, 1.0), u) * sp(g * sat(0.35 + 1.4 * fbm(q * sp(2.4 / w) + g3(st.t * 5.0), 3)) * h / w * 1.3) }
+        p = nx
+        if dot(p - o, p - o) > 40000.0 { break }
+    }
+    sum + stars(v, 70.0, 0.0011) + stars(v, 31.0, 0.0016) * sp(1.6) + nebula(v, v3(0.10, 0.02, 0.16), v3(0.02, 0.07, 0.16)) * sp(1.5)
+}
+
+/// Stars pulled into threads that run down the drain.
+priv fn drain(st: Stage, d: simd<f32, 4>, time: f32) -> simd<f32, 4> {
+    let f = frame(st.sky_p * v4(1.0, 1.0, 1.0, 0.0))
+    let z = dot(d, f.z)
+    let x = dot(d, f.x)
+    let y = dot(d, f.y)
+    let r = fmax((x * x + y * y).sqrt(), 1.0e-5)
+    let th = std.f32.atan2(r, z)
+    let k = st.sky_k
+    let t = k + time * 0.02
+    let spun = std.f32.atan2(y, x) + (0.25 + 2.6 * k) / (th + 0.12)
+    let sum = sp(0.0)
+    for l in 0u32..4 {
+        let n = 260.0 + 170.0 * l.to_f32()
+        let a = fract(spun / TAU + 1.0) * n
+        let c = std.f32.floor(a)
+        let id = hash2(c.to_u32(), l + 40)
+        let off = fabs(a - c - 0.5) * 2.0
+        // position along the thread in log distance, so everything accelerates inward
+        let u = th.ln() * (0.75 + 0.5 * unit(id)) + t * (3.0 + 5.0 * unit(hash1(id))) + unit(hash1(id ^ 7)) * 9.0
+        let e = fract(u * 0.8)
+        let long = mix(0.02, 0.85, smooth(0.0, 0.55, k))
+        let head = smooth(1.0 - long, 1.0, e) * (1.0 - smooth(0.985, 1.0, e))
+        let b = std.f32.pow(unit(hash1(id ^ 11)), 3.0)
+        let w = smooth(1.0, 0.1, off) * fmin(th * 7.0, 1.0)
+        let col = mix3(v3(0.50, 0.70, 1.0), v3(1.0, 0.62, 0.30), unit(hash1(id ^ 13)))
+        sum = sum + col * sp(head * w * b * (1.1 + 1.1 * k))
+    }
+    // gas winding up on the way in
+    let q = v3(spun.cos() * 2.0, spun.sin() * 2.0, th.ln() * 1.6 + t * 4.0)
+    let g = sat(fbm(q * sp(1.2), 5) * 1.6 + 0.30)
+    let glow = (0.0 - th * 2.0).exp()
+    sum = sum + mix3(v3(0.45, 0.10, 0.75), v3(1.0, 0.45, 0.12), glow) * sp(g * g * g * (0.25 + 1.2 * glow) * (0.25 + 0.5 * k))
+    // the photon ring
+    sum + v3(1.0, 0.78, 0.50) * sp(gauss(th - st.hole_e * 0.98, 0.012 + 0.035 * st.hole_e) * 1.5)
+}
+
+// ---- things that glow or smoke in front of the camera ----
+
+/// Shock cone, plasma and trail of a lift that is going far too fast.
+pub const VOL_ENTRY: u32 = 1
+/// Dust and fire above a hole in a roof.
+pub const VOL_BURST: u32 = 2
+/// A tear in space.
+pub const VOL_RIFT: u32 = 3
+/// Golden mist over the court.
+pub const VOL_MIST: u32 = 4
+
+/// Light gathered and light left along a camera ray up to `far`.
+pub fn volume(st: Stage, o: simd<f32, 4>, d: simd<f32, 4>, far: f32, time: f32, j: f32) -> (simd<f32, 4>, simd<f32, 4>) {
+    match st.vol {
+        VOL_ENTRY => vol_entry(st, o, d, far, time, j),
+        VOL_BURST => vol_burst(st, o, d, far, time, j),
+        VOL_RIFT => vol_rift(st, o, d, far, j),
+        VOL_MIST => vol_mist(st, o, d, far, j),
+        _ => (sp(0.0), g3(1.0)),
+    }
+}
+/// Where a ray is within `r` of an infinite axis.
+priv fn in_tube(o: simd<f32, 4>, d: simd<f32, 4>, c: simd<f32, 4>, ax: simd<f32, 4>, r: f32) -> (f32, f32) {
+    let q = o - c
+    let q2 = q - ax * sp(dot(q, ax))
+    let d2 = d - ax * sp(dot(d, ax))
+    let a = dot(d2, d2)
+    let b = dot(q2, d2)
+    let cc = dot(q2, q2) - r * r
+    if a < 1.0e-9 { return if cc < 0.0 { (0.0, 1.0e4) } else { (1.0, 0.0) } }
+    let h = b * b - a * cc
+    if h <= 0.0 { return (1.0, 0.0) }
+    ((0.0 - b - h.sqrt()) / a, (0.0 - b + h.sqrt()) / a)
+}
+priv fn vol_entry(st: Stage, o: simd<f32, 4>, d: simd<f32, 4>, far: f32, time: f32, j: f32) -> (simd<f32, 4>, simd<f32, 4>) {
+    let c = st.vol_p * v4(1.0, 1.0, 1.0, 0.0)
+    let ax = st.vol_d
+    let cone = vw(st.vol_p)
+    let hot = st.vol_k
+    let (a, b) = in_tube(o, d, c, ax, 13.0)
+    let t0 = fmax(a, 0.0)
+    let t1 = fmin(b, far)
+    if t1 <= t0 { return (sp(0.0), g3(1.0)) }
+    t1 = fmin(t1, t0 + 90.0)
+    let n: u32 = 56
+    let ds = (t1 - t0) / n.to_f32()
+    let sum = sp(0.0)
+    let tr: f32 = 1.0
+    let clock = st.vol_t + time * 0.02
+    for i in 0..n {
+        let p = o + d * sp(t0 + (i.to_f32() + j) * ds) - c
+        let y = dot(p, ax)
+        if y > 5.0 { continue }
+        let side = p - ax * sp(y)
+        let r = len(side)
+        let flow = p + ax * sp(clock * 60.0)
+        // the trail: a widening rope of smoke lit by the sun and, near the car, by the fire
+        if y < -1.2 {
+            let z = 0.0 - 1.2 - y
+            let w = 0.9 + 0.11 * z + 0.5 * noise(flow * sp(0.35))
+            let core = 1.0 - smooth(w * 0.45, w * 1.25, r + 0.9 * w * fbm(flow * sp(0.55), 4))
+            if core > 0.002 {
+                let fire = (0.0 - z * 0.16).exp() * hot
+                let s = 1.0 - (0.0 - core * ds * 0.55 * (1.0 - 0.5 * fire)).exp()
+                let lit = sat(0.45 + 0.55 * dot(side, st.sky_q) / fmax(w, 0.1))
+                sum = sum + (st.fog_col * sp(0.25 + 1.5 * lit) + v3(6.0, 1.5, 0.28) * sp(fire * fire * core * 0.8)) * sp(s * tr)
+                tr *= 1.0 - s
+            }
+        }
+        // the condensation cone, a thin shell that breathes
+        if cone > 0.0 {
+            let z = 1.6 - y
+            if z > 0.0 && z < 10.0 {
+                let rc = 1.25 + 0.92 * z
+                let e = r - rc - 0.35 * noise(side * sp(0.8) + g3(clock * 6.0))
+                let shell = gauss(e, 0.20 + 0.05 * z) + 0.35 * sat(1.0 - r / rc) * smooth(2.0, 7.0, z)
+                let k = shell * cone * smooth(0.0, 1.0, z) * (1.0 - smooth(4.5, 9.5, z)) * (0.75 + 0.6 * noise(v3(vx(side), y * 0.4, vz(side)) * sp(2.2)))
+                if k > 0.002 {
+                    let s = 1.0 - (0.0 - k * ds * 0.75).exp()
+                    let lit = 0.55 + 0.45 * dot(norm(side), st.sky_q)
+                    sum = sum + st.fog_col * sp((0.5 + 1.8 * lit) * s * tr)
+                    tr *= 1.0 - s
+                }
+            }
+        }
+        // plasma: a bow shock standing off the roof and sheets that peel down the sides
+        if hot > 0.0 {
+            let bow = 2.55 - 0.30 * r * r
+            let sh = gauss(y - bow, 0.22 + 0.10 * r) * smooth(3.4, 0.4, r)
+            let rw = 1.25 + 0.16 * (2.4 - y)
+            let sheet = if y < bow { gauss(r - rw, 0.30 + 0.05 * (2.4 - y)) * (0.0 - fmax(2.0 - y, 0.0) * 0.16).exp() } else { 0.0 }
+            let fl = sat(0.45 + 1.1 * fbm(v3(vx(side) * 1.8, y * 0.55 + clock * 55.0, vz(side) * 1.8), 4))
+            let e = (sh * 1.5 * (0.45 + 0.8 * fl) + sheet * 0.75 * fl * fl) * hot * ds
+            if e > 0.0005 {
+                let col = mix3(v3(1.0, 0.13, 0.025), v3(1.0, 0.44, 0.13), sat(sh * 0.9 + fl * 0.4)) + v3(0.26, 0.03, 0.40) * sp(sheet)
+                sum = sum + col * sp(e * 2.6 * tr)
+            }
+        }
+        if tr < 0.02 { break }
+    }
+    (sum, g3(tr))
+}
+priv fn vol_burst(st: Stage, o: simd<f32, 4>, d: simd<f32, 4>, far: f32, time: f32, j: f32) -> (simd<f32, 4>, simd<f32, 4>) {
+    let t = st.vol_t + time * 0.5 / FPS
+    if t <= 0.0 { return (sp(0.0), g3(1.0)) }
+    let c = st.vol_p
+    let (a, b) = in_tube(o, d, c, v3(0.0, 1.0, 0.0), 16.0)
+    let t0 = fmax(a, 0.0)
+    let t1 = fmin(b, far)
+    if t1 <= t0 { return (sp(0.0), g3(1.0)) }
+    let n: u32 = 52
+    let ds = (t1 - t0) / n.to_f32()
+    let sum = sp(0.0)
+    let tr: f32 = 1.0
+    let top = 95.0 * t
+    let wide = 2.2 + 6.5 * (1.0 - (0.0 - t * 2.6).exp())
+    let sun = st.sky_q
+    for i in 0..n {
+        let p = o + d * sp(t0 + (i.to_f32() + j) * ds) - c
+        let y = vy(p)
+        if y < -1.0 || y > top + 3.0 { continue }
+        let r = (vx(p) * vx(p) + vz(p) * vz(p)).sqrt()
+        // a column that follows the lift and a skirt that rolls out over the roof
+        let age = t - y / 95.0
+        let w = 1.3 + 2.6 * age + 0.5 * wide * (0.0 - fmax(y, 0.0) * 0.35).exp()
+        let skirt = gauss(y - 0.9 - 0.5 * t, 1.1 + 1.2 * t) * (1.0 - smooth(wide * 1.1, wide * 1.7, r))
+        let q = p * sp(0.62) + v3(0.0, 0.0 - t * 2.4, 0.0)
+        let k = fbm(q, 5) * 1.5
+        let dens = sat(1.15 * (1.0 - r / w) + k * 0.9) * (1.0 - smooth(w * 0.9, w * 1.6, r)) + sat(skirt * 1.2 + k * 0.8 - 0.25) * 0.8 * smooth(wide * 1.7, wide * 0.6, r)
+        if dens <= 0.004 { continue }
+        let q2 = q + sun * sp(0.55)
+        let sh = sat(0.55 + 1.1 * (fbm(q, 3) - fbm(q2, 3)) * 1.7 + 0.35 * dot(v3(vx(p), 0.0, vz(p)), sun) / fmax(w, 0.5))
+        let s = 1.0 - (0.0 - dens * ds * 0.95).exp()
+        let fire = sat(1.3 - t * 2.3) * sat(1.2 - r / (w * 0.75)) * sat(0.5 + 1.6 * k)
+        sum = sum + (st.fog_col * sp(0.22 + 2.0 * sh * sh) + v3(16.0, 5.0, 1.1) * sp(fire * fire * 1.6)) * sp(s * tr)
+        tr *= 1.0 - s
+        if tr < 0.02 { break }
+    }
+    (sum, g3(tr))
+}
+priv fn vol_rift(st: Stage, o: simd<f32, 4>, d: simd<f32, 4>, far: f32, j: f32) -> (simd<f32, 4>, simd<f32, 4>) {
+    // a flat, jagged ellipse facing the camera; edges burn, the inside is another place
+    let c = st.vol_p * v4(1.0, 1.0, 1.0, 0.0)
+    let size = vw(st.vol_p)
+    let dn = dot(d, st.vol_d)
+    if fabs(dn) < 1.0e-4 || size <= 0.0 { return (sp(0.0), g3(1.0)) }
+    let sum = sp(0.0)
+    let tr: f32 = 1.0
+    let f = frame(st.vol_d)
+    for l in 0u32..9 {
+        let h = (l.to_f32() + j - 4.5) * 0.035 * size
+        let t = (dot(c - o, st.vol_d) + h) / dn
+        if t <= 0.0 { continue }
+        let p = o + d * sp(t) - c
+        let x = dot(p, f.x) / size
+        let y = dot(p, f.y) / size
+        let a = std.f32.atan2(y, x)
+        let r = (x * x * 0.62 + y * y * 1.5).sqrt()
+        let jag = 1.0 + 0.34 * fbm(v3(a.cos() * 2.6, a.sin() * 2.6, st.vol_t * 2.2), 5) + 0.12 * noise(v3(a * 9.0, st.vol_t * 9.0, 0.0))
+        let e = r / jag - 1.0
+        if l == 4 && e < 0.0 && t < far {
+            // seen through the tear: somewhere pink
+            let q = v3(x * 2.0, y * 2.0, 4.0 + st.vol_t)
+            let n = fbm(q + g3(fbm(q * sp(1.6), 4) * 2.0), 5)
+            sum = sum + mix3(v3(1.5, 0.10, 0.55), v3(0.16, 0.26, 1.9), sat(0.5 + n * 1.6)) * sp((0.10 + 0.75 * sat(n + 0.35)) * tr)
+            tr = 0.0
+        }
+        if t < far + 0.2 * size {
+            let edge = gauss(e, 0.022) + 0.10 * gauss(e, 0.10)
+            sum = sum + v3(1.0, 0.72, 1.0) * sp(edge * 1.5 * fmax(tr, 0.45)) + v3(0.35, 0.35, 1.6) * sp(gauss(e, 0.30) * 0.10)
+        }
+    }
+    (sum * sp(st.vol_k), g3(tr))
+}
+priv fn vol_mist(st: Stage, o: simd<f32, 4>, d: simd<f32, 4>, far: f32, j: f32) -> (simd<f32, 4>, simd<f32, 4>) {
+    let sum = sp(0.0)
+    let tr: f32 = 1.0
+    let end = fmin(far, vw(st.vol_p))
+    let n: u32 = 18
+    let ds = end / n.to_f32()
+    for i in 0..n {
+        let p = o + d * sp((i.to_f32() + j) * ds)
+        let k = sat(0.45 + 1.2 * fbm(p * sp(0.035) + v3(st.t * 0.12, 0.0, 0.0), 3)) * st.vol_k * (0.0 - fmax(vy(p) - vy(st.vol_p), 0.0) * 0.035).exp()
+        let q = p - st.vol_p * v4(1.0, 1.0, 1.0, 0.0)
+        let glow = 1.0 / (1.0 + dot(q, q) * 0.0009)
+        let s = 1.0 - (0.0 - k * ds).exp()
+        sum = sum + mix3(v3(0.10, 0.09, 0.26), v3(1.25, 0.72, 0.28), glow) * sp(s * tr)
+        tr *= 1.0 - s
+    }
+    (sum, g3(tr))
+}
+
+// ---- surfaces that belong out here ----
+
+/// Skin with a universe under it: the ray keeps going a little way inside.
+priv fn star_flesh(i: Inst, pt: Paint, q: Spot) -> Surf {
+    let s = surf(q.n, pt.base, 0.22)
+    s.coat = 0.6
+    let c = fabs(dot(q.n, q.d))
+    let o = xf_pt(i.inv, q.p)
+    let d = norm(xf_dir(i.inv, norm(q.d - q.n * sp(0.6 * c))))
+    let big = pt.scale
+    let t = pt.sheen
+    let g = galaxy(o, d, v3(0.0, 0.62 * big, -0.10 * big), norm(v3(0.35 + 0.1 * i.seed.to_f32(), 0.5, 0.85)), big * 0.85, i.glow * (0.8 + 0.15 * i.seed.to_f32()), 3.2, 3)
+    let far = stars(norm(d + o * sp(0.35 / big)), 26.0, 0.004) + stars(norm(d + o * sp(0.8 / big)), 13.0, 0.007)
+    let rim = std.f32.pow(1.0 - c, 3.2)
+    s.sheen = 0.0
+    s.emit = (g * sp(1.1) + far * sp(1.2) + pt.base2 * sp(rim * 1.6 + 0.02)) * sp(t)
+    s
+}
+priv fn gas_giant(i: Inst, pt: Paint, q: Spot) -> Surf {
+    let r = q.r
+    let k = v3(vx(r) * 1.4, vy(r) * 7.0, vz(r) * 1.4) * sp(pt.scale) + g3(i.seed.to_f32() * 5.3)
+    let w = v3(fbm(k * sp(1.4), 4), fbm(k * sp(1.4) + g3(7.0), 3), 0.0)
+    let band = fbm(v3(0.0, vy(k) * 1.1, 0.0) + w * v3(0.6, 1.5, 0.6), 5)
+    let c = mix3(pt.base, pt.base2, sat(0.5 + band * 1.9))
+    let spot = r - v3(0.55, -0.32, 0.77)
+    let e = gauss(len(spot * v3(1.0, 1.9, 1.0)), 0.20)
+    let s = surf(q.n, mix3(c, v3(0.62, 0.20, 0.09), sat(e * 1.2)) * i.tint, 0.65)
+    s.sheen = 0.3
+    s
+}
+priv fn ring_dust(i: Inst, pt: Paint, q: Spot) -> Surf {
+    let r = len(q.r)
+    let b = 0.5 + 0.9 * fbm(v3(r * 26.0, 0.0, 0.0), 5) + 0.35 * noise(v3(r * 210.0, 0.0, 0.0))
+    let s = surf(q.n, mix3(pt.base, pt.base2, sat(b)) * i.tint, 0.7)
+    s.emit = s.base * sp(0.10)
+    s
+}
+/// Vanes, barbs and the oil-slick shine of a pigeon.
+priv fn plumage(i: Inst, pt: Paint, q: Spot) -> Surf {
+    // rest: x across the vane (-1 to 1), y from quill to tip, z the feather's colour zone
+    let x = vx(q.r)
+    let y = vy(q.r)
+    let zone = vz(q.r)
+    let id = i.seed
+    let barb = ((y * 46.0 - fabs(x) * 9.0) * TAU).sin()
+    let fine = sat(1.3 - q.foot * 90.0 / fmax(len(i.x0.x), 1.0e-4) * 0.02)
+    let quill = gauss(x, 0.05)
+    let c = fabs(dot(q.n, q.d))
+    // interference colour turns from green to purple as the feather tilts
+    let hue = sat((1.0 - c) * 1.5 + 0.25 * noise(v3(id.to_f32() * 0.37, y * 2.0, 0.0)))
+    let oil = mix3(v3(0.030, 0.34, 0.16), v3(0.36, 0.050, 0.40), smooth(0.25, 0.75, hue))
+    let grey = pt.base * i.tint * sp(0.9 + 0.2 * unit(hash1(id)))
+    let edge = smooth(0.75, 1.0, y) * 0.25 + smooth(0.6, 1.0, fabs(x)) * 0.12
+    let base = mix3(grey, oil * sp(0.55), sat(zone)) * sp(1.0 + barb * 0.16 * fine + edge + quill * 0.25)
+    let s = surf(norm(q.n + i.x0.y * sp(barb * 0.10 * fine / fmax(len(i.x0.y), 1.0e-6))), base, mix(0.62, 0.30, zone))
+    s.metal = zone * 0.62
+    s.sheen = 0.25 * (1.0 - zone)
+    s
+}
+/// White-hot at the leading edge, sooty red behind.
+priv fn plasma_skin(i: Inst, pt: Paint, q: Spot) -> simd<f32, 4> {
+    let k = sat(0.5 + fbm(q.r * sp(3.0), 4))
+    mix3(pt.base, pt.base2, k) * sp(i.glow)
+}

@@ -1,0 +1,7 @@
+out/
+.blood/
+# the film lives on the releases page: https://github.com/Adolanium/the-last-elevator/releases
+the_last_elevator*.mp4
+# licensed recordings, see "What is not Blood" in the README
+sound/samples/
+.DS_Store
