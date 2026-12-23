@@ -25,7 +25,7 @@ this repository. The lobby, the city, the clouds, the planets, the black holes a
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/lobby.jpg" alt="Gerald in a marble lobby under a glowing sign"><br><sub><b>Floor 1.</b> Monday.</sub></td>
+    <td width="50%"><img src="docs/lobby.jpg" alt="A bald, bearded man in a marble lobby under a glowing sign"><br><sub><b>Floor 1.</b> Monday.</sub></td>
     <td width="50%"><img src="docs/rooftop.jpg" alt="The roof of an office tower bursting open behind a pigeon"><br><sub><b>Roof.</b> The pigeon was here first.</sub></td>
   </tr>
   <tr>
@@ -42,12 +42,12 @@ this repository. The lobby, the city, the clouds, the planets, the black holes a
   </tr>
 </table>
 
-## Gerald
+## The passenger
 
-<img src="docs/gerald.jpg" width="100%" alt="Character sheet: Gerald from the front, three-quarter, side, and standing with his hands in his pockets">
+<img src="docs/gerald.jpg" width="100%" alt="Character sheet: the passenger from the front, three-quarter, side, and standing with his hands in his pockets">
 
-Gerald is a set of distance fields with 56,000 strands of beard. He has one facial expression and a budget of
-three millimetres of eyebrow, which the film spends all at once.
+He is a set of distance fields with 56,000 strands of beard. He has one facial expression and a budget of three
+millimetres of eyebrow, which the film spends all at once. The film never says his name. The code calls him Gerald.
 
 | | |
 |---|---|
@@ -145,7 +145,7 @@ f00000.png
 | `core/` | Vectors on `simd<f32, 4>`, transforms, hashing, Owen-scrambled Sobol samples, noise |
 | `geo/` | Distance-field sculpting, surface nets, mesh generators, strands, a four-wide SIMD ray tree |
 | `render/` | Materials, light sampling, the path tracer, denoiser, film development, the stroke typeface |
-| `cast/` | Gerald (sculpt, skin, eyes, hair, rig, cloth), one pigeon feather by feather, one duck |
+| `cast/` | The passenger (sculpt, skin, eyes, hair, rig, cloth), one pigeon feather by feather, one duck |
 | `sets/` | Elevator car, lobby, office, tower and city, atmosphere and cosmos, courtroom, kitchen |
 | `film/` | The shots, act by act, and the cut |
 | `sound/` | Mixing desk, synthesizers and the cue sheet |
@@ -202,6 +202,11 @@ Stated plainly, so that nobody has to guess:
 - Light bounces at most four times.
 - The program is built for this film: shots are code, and there is no scene file format.
 - Determinism was tested on one machine. Another CPU may round differently in the last bit.
+
+## License
+
+[MIT](LICENSE), for everything in this repository. The film's soundtrack is not covered: its recordings stay under
+the terms described in [What is not Blood](#what-is-not-blood).
 
 ---
 
