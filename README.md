@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/adolanium/the-last-elevator.svg)](https://bloodpkg.org/pkg/adolanium/the-last-elevator/)
+
 <p align="center">
   <a href="https://github.com/Adolanium/the-last-elevator/releases/latest">
     <img src="docs/preview.webp" width="100%" alt="Nine seconds of the film: a bearded man rides an elevator out of the building, off the planet and into a very large duck">
